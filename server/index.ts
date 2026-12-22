@@ -75,7 +75,7 @@ async function attachFrontend(): Promise<void> {
   if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));
   }
-  app.get('/', (_req, res) => {
+  app.get(['/', '/api-tester'], (_req, res) => {
     if (fs.existsSync(indexHtml)) {
       res.sendFile(indexHtml);
       return;
