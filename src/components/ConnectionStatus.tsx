@@ -23,10 +23,10 @@ export function ConnectionStatus({
       <div
         role="status"
         aria-live="polite"
-        className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700 whitespace-nowrap shrink-0"
+        className="inline-flex items-center gap-2 text-xs font-semibold text-status-live whitespace-nowrap shrink-0"
       >
         <span
-          className="h-2 w-2 rounded-full bg-emerald-600 animate-pulse"
+          className="h-2 w-2 rounded-full bg-status-live-dot animate-pulse"
           aria-hidden="true"
         />
         <span>Live</span>
@@ -45,19 +45,21 @@ export function ConnectionStatus({
     <div
       role="status"
       aria-live="polite"
-      className="inline-flex items-center gap-2 text-xs font-semibold text-orange-600 whitespace-nowrap shrink-0"
+      className="inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs font-semibold text-status-reconnect max-w-full min-w-0"
     >
-      {state === 'offline' ? (
-        <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-      ) : (
-        <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-      )}
-      <span>{label}</span>
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+        {state === 'offline' ? (
+          <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        ) : (
+          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+        )}
+        <span>{label}</span>
+      </span>
       {onReconnect ? (
         <button
           type="button"
           onClick={onReconnect}
-          className="underline underline-offset-2 text-orange-700 hover:text-orange-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded cursor-pointer"
+          className="min-h-[44px] sm:min-h-0 px-1 -mx-1 inline-flex items-center underline underline-offset-2 text-status-reconnect-strong hover:text-ink transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-reconnect rounded cursor-pointer whitespace-nowrap"
         >
           Retry
         </button>

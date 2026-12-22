@@ -5,27 +5,27 @@ export interface BallChipMeta {
   label: string;
   /** Accessible full description for screen readers. */
   ariaLabel: string;
-  /** Tailwind utility classes matching the requested color scheme. */
+  /** Tailwind utility classes referencing centralized dark-theme tokens in index.css. */
   className: string;
   /** Semantic bucket used for optional feed filtering. */
   category: 'wicket' | 'boundary' | 'extra' | 'regular';
 }
 
 /**
- * Maps a simulated delivery to its chip label and color class:
+ * Maps a simulated delivery to its chip label and high-contrast dark-theme color:
  * - Wicket      -> red
  * - Six (6)     -> green
  * - Four (4)    -> blue
  * - Wide/NoBall -> orange
  * - Dot (0)     -> grey
- * - 1/2/3/Bye   -> clean neutral slate
+ * - 1/2/3/Bye   -> clean neutral dark slate
  */
 export function getBallChipMeta(ball: BallEvent): BallChipMeta {
   if (ball.isWicket) {
     return {
       label: 'W',
       ariaLabel: `Wicket (${ball.wicketType ?? 'out'})`,
-      className: 'bg-rose-600 text-white border border-rose-700/20',
+      className: 'bg-chip-wicket text-white border border-chip-wicket-border/50',
       category: 'wicket',
     };
   }
@@ -34,7 +34,7 @@ export function getBallChipMeta(ball: BallEvent): BallChipMeta {
     return {
       label: 'WD',
       ariaLabel: `Wide ball, ${ball.totalRuns} extra run`,
-      className: 'bg-orange-500 text-white border border-orange-600/20',
+      className: 'bg-chip-extra text-white border border-chip-extra-border/50',
       category: 'extra',
     };
   }
@@ -44,7 +44,7 @@ export function getBallChipMeta(ball: BallEvent): BallChipMeta {
     return {
       label,
       ariaLabel: `No ball, ${ball.totalRuns} total runs`,
-      className: 'bg-orange-500 text-white border border-orange-600/20',
+      className: 'bg-chip-extra text-white border border-chip-extra-border/50',
       category: 'extra',
     };
   }
@@ -53,7 +53,7 @@ export function getBallChipMeta(ball: BallEvent): BallChipMeta {
     return {
       label: '6',
       ariaLabel: 'Six runs',
-      className: 'bg-emerald-600 text-white border border-emerald-700/20',
+      className: 'bg-chip-six text-white border border-chip-six-border/50',
       category: 'boundary',
     };
   }
@@ -62,7 +62,7 @@ export function getBallChipMeta(ball: BallEvent): BallChipMeta {
     return {
       label: '4',
       ariaLabel: 'Four runs',
-      className: 'bg-blue-600 text-white border border-blue-700/20',
+      className: 'bg-chip-four text-white border border-chip-four-border/50',
       category: 'boundary',
     };
   }
@@ -71,7 +71,7 @@ export function getBallChipMeta(ball: BallEvent): BallChipMeta {
     return {
       label: `${ball.extraRuns}B`,
       ariaLabel: `${ball.extraRuns} bye run${ball.extraRuns === 1 ? '' : 's'}`,
-      className: 'bg-amber-100 text-amber-900 border border-amber-200',
+      className: 'bg-chip-bye-bg text-chip-bye-text border border-chip-bye-border/70',
       category: 'extra',
     };
   }
@@ -80,7 +80,7 @@ export function getBallChipMeta(ball: BallEvent): BallChipMeta {
     return {
       label: '•',
       ariaLabel: 'Dot ball',
-      className: 'bg-slate-200 text-slate-600 border border-slate-300/70',
+      className: 'bg-chip-dot-bg text-chip-dot-text border border-chip-dot-border/60',
       category: 'regular',
     };
   }
@@ -88,7 +88,7 @@ export function getBallChipMeta(ball: BallEvent): BallChipMeta {
   return {
     label: String(ball.runs),
     ariaLabel: `${ball.runs} run${ball.runs === 1 ? '' : 's'}`,
-    className: 'bg-slate-100 text-slate-800 border border-slate-200',
+    className: 'bg-chip-run-bg text-chip-run-text border border-chip-run-border',
     category: 'regular',
   };
 }

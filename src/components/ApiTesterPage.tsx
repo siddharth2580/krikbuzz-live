@@ -199,24 +199,24 @@ export function ApiTesterPage() {
   };
 
   return (
-    <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-7 md:py-9">
-      <div className="mb-7">
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance">
+    <div className="w-full min-w-0 px-4 sm:px-6 lg:px-8 py-5 sm:py-6 lg:py-8">
+      <div className="mb-5 sm:mb-7">
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink text-balance">
           API Tester
         </h1>
-        <p className="mt-1.5 text-[15px] leading-relaxed text-slate-600 max-w-2xl">
+        <p className="mt-1.5 text-sm sm:text-[15px] leading-relaxed text-ink-secondary break-words">
           Call each Krikbuzz Live backend endpoint directly and inspect the live JSON response.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-5 sm:gap-6 items-start">
         <section
           aria-label="Endpoints"
-          className="bg-white border border-slate-200 rounded-2xl p-5"
+          className="min-w-0 w-full bg-surface border border-line rounded-2xl p-4 sm:p-5"
         >
-          <div className="pb-3 border-b border-slate-200">
-            <h2 className="text-sm font-semibold text-slate-900">Endpoints</h2>
-            <p className="mt-1 text-xs text-slate-500">
+          <div className="pb-3 border-b border-line">
+            <h2 className="text-sm font-semibold text-ink">Endpoints</h2>
+            <p className="mt-1 text-xs text-ink-muted">
               Select a route to send a live GET request.
             </p>
           </div>
@@ -230,10 +230,10 @@ export function ApiTesterPage() {
                   type="button"
                   onClick={() => handleEndpointClick(endpoint.path)}
                   aria-pressed={isSelected}
-                  className={`w-full text-left px-4 py-3 rounded-lg border transition-colors min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 cursor-pointer ${
+                  className={`w-full text-left px-4 py-3 rounded-lg border transition-all duration-150 active:scale-[0.99] min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer ${
                     isSelected
-                      ? 'bg-emerald-50 border-emerald-700 text-slate-900'
-                      : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 hover:border-slate-300'
+                      ? 'bg-accent-soft/50 border-accent text-ink'
+                      : 'bg-surface-subtle border-line text-ink hover:bg-surface-raised hover:border-line-strong'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-3">
@@ -242,12 +242,12 @@ export function ApiTesterPage() {
                     </span>
                     {isSelected && isLoading ? (
                       <RefreshCw
-                        className="w-3.5 h-3.5 text-emerald-700 animate-spin shrink-0"
+                        className="w-3.5 h-3.5 text-status-live animate-spin shrink-0"
                         aria-hidden="true"
                       />
                     ) : null}
                   </div>
-                  <p className="mt-1 text-xs text-slate-500 leading-snug">
+                  <p className="mt-1 text-xs text-ink-muted leading-snug">
                     {endpoint.description}
                   </p>
                 </button>
@@ -255,13 +255,13 @@ export function ApiTesterPage() {
             })}
           </div>
 
-          <div className="mt-6 pt-5 border-t border-slate-200">
+          <div className="mt-6 pt-5 border-t border-line">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <span id="auto-refresh-label" className="block text-sm font-medium text-slate-900">
+                <span id="auto-refresh-label" className="block text-sm font-medium text-ink">
                   Auto-refresh demo
                 </span>
-                <span className="block text-xs text-slate-500 mt-0.5 tabular-nums">
+                <span className="block text-xs text-ink-muted mt-0.5 tabular-nums">
                   Polls /matches/demo every 3s
                 </span>
               </div>
@@ -272,8 +272,8 @@ export function ApiTesterPage() {
                 aria-checked={autoRefreshDemo}
                 aria-labelledby="auto-refresh-label"
                 onClick={() => setAutoRefreshDemo((prev) => !prev)}
-                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2 cursor-pointer ${
-                  autoRefreshDemo ? 'bg-emerald-700' : 'bg-slate-300'
+                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface cursor-pointer ${
+                  autoRefreshDemo ? 'bg-accent-hover' : 'bg-line-strong'
                 }`}
               >
                 <span
@@ -285,9 +285,9 @@ export function ApiTesterPage() {
             </div>
 
             {autoRefreshDemo ? (
-              <div className="mt-3 flex items-center gap-2 text-xs font-medium text-emerald-800">
+              <div className="mt-3 flex items-center gap-2 text-xs font-medium text-status-live">
                 <span
-                  className="h-2 w-2 rounded-full bg-emerald-600 animate-pulse"
+                  className="h-2 w-2 rounded-full bg-status-live-dot animate-pulse"
                   aria-hidden="true"
                 />
                 <span>Live polling active · updates every 3 seconds</span>
@@ -296,21 +296,21 @@ export function ApiTesterPage() {
           </div>
 
           {demoSnapshot ? (
-            <div className="mt-6 pt-5 border-t border-slate-200">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-medium text-slate-700">{demoSnapshot.title}</span>
+            <div className="mt-6 pt-5 border-t border-line">
+              <div className="flex items-center justify-between text-xs text-ink-muted">
+                <span className="font-medium text-ink-secondary">{demoSnapshot.title}</span>
                 <span>Innings {demoSnapshot.innings}</span>
               </div>
               <div className="mt-2 flex items-baseline gap-2 font-mono tabular-nums">
-                <span className="text-sm font-medium text-slate-600">
+                <span className="text-sm font-medium text-ink-secondary">
                   {demoSnapshot.battingCode}
                 </span>
-                <span className="text-2xl font-semibold text-slate-900 tracking-tight">
+                <span className="text-2xl font-semibold text-ink tracking-tight">
                   {demoSnapshot.score}/{demoSnapshot.wickets}
                 </span>
-                <span className="text-sm text-slate-500">({demoSnapshot.overs} ov)</span>
+                <span className="text-sm text-ink-muted">({demoSnapshot.overs} ov)</span>
               </div>
-              <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-600 font-mono tabular-nums">
+              <div className="mt-1.5 flex items-center gap-2 text-xs text-ink-secondary font-mono tabular-nums">
                 <span>RR {demoSnapshot.runRate.toFixed(2)}</span>
                 {demoSnapshot.target !== null ? (
                   <>
@@ -325,23 +325,23 @@ export function ApiTesterPage() {
 
         <section
           aria-label="JSON response"
-          className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col min-h-[460px]"
+          className="min-w-0 w-full bg-code-surface border border-line rounded-2xl overflow-hidden flex flex-col min-h-[340px] lg:min-h-[460px]"
         >
-          <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono tabular-nums">
-              <span className="text-slate-100 font-medium truncate">
+          <div className="px-4 sm:px-5 py-3 bg-header border-b border-line flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums">
+              <span className="text-ink font-medium break-all sm:truncate">
                 {activePath ? `GET ${activePath}` : 'Response'}
               </span>
               {response ? (
                 <>
-                  <span className="text-slate-600" aria-hidden="true">·</span>
-                  <span className={response.ok ? 'text-emerald-400' : 'text-rose-400'}>
+                  <span className="text-line-strong" aria-hidden="true">·</span>
+                  <span className={response.ok ? 'text-status-live' : 'text-rose-400'}>
                     {response.status} {response.statusText}
                   </span>
-                  <span className="text-slate-600" aria-hidden="true">·</span>
-                  <span className="text-slate-400">{response.durationMs} ms</span>
-                  <span className="text-slate-600" aria-hidden="true">·</span>
-                  <span className="text-slate-400">{formatClockTime(response.fetchedAt)}</span>
+                  <span className="text-line-strong" aria-hidden="true">·</span>
+                  <span className="text-ink-muted">{response.durationMs} ms</span>
+                  <span className="text-line-strong" aria-hidden="true">·</span>
+                  <span className="text-ink-muted">{formatClockTime(response.fetchedAt)}</span>
                 </>
               ) : null}
             </div>
@@ -350,11 +350,11 @@ export function ApiTesterPage() {
               type="button"
               onClick={handleCopyJson}
               disabled={!response}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 sm:px-3 py-1.5 text-xs font-medium text-ink bg-surface-raised hover:bg-line-strong border border-line-strong disabled:opacity-40 disabled:cursor-not-allowed rounded-md transition-all duration-150 active:scale-[0.97] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
             >
               {copied ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  <Check className="w-3.5 h-3.5 text-status-live" aria-hidden="true" />
                   <span>Copied</span>
                 </>
               ) : (
@@ -366,16 +366,16 @@ export function ApiTesterPage() {
             </button>
           </div>
 
-          <div className="flex-1 p-5 overflow-auto max-h-[640px]">
+          <div className="flex-1 min-w-0 w-full p-4 sm:p-5 overflow-x-auto overflow-y-auto scrollbar-dark max-h-[60vh] lg:max-h-[640px]">
             {error ? (
               <div className="py-10 text-center">
                 <p className="text-sm font-medium text-rose-400">Request failed</p>
-                <p className="mt-1.5 text-xs text-slate-400 font-mono">{error}</p>
+                <p className="mt-1.5 text-xs text-ink-muted font-mono break-words">{error}</p>
                 {activePath ? (
                   <button
                     type="button"
                     onClick={() => void fetchEndpoint(activePath, false)}
-                    className="mt-4 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors cursor-pointer"
+                    className="mt-4 min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover rounded-lg transition-all duration-150 active:scale-[0.98] cursor-pointer"
                   >
                     Retry request
                   </button>
@@ -383,24 +383,24 @@ export function ApiTesterPage() {
               </div>
             ) : isLoading && !response ? (
               <div className="space-y-2.5 animate-pulse" aria-live="polite">
-                <div className="h-4 w-1/3 bg-slate-800 rounded" />
-                <div className="h-4 w-2/3 bg-slate-800 rounded" />
-                <div className="h-4 w-1/2 bg-slate-800 rounded" />
-                <div className="h-4 w-3/4 bg-slate-800 rounded" />
+                <div className="h-4 w-1/3 bg-surface-raised rounded" />
+                <div className="h-4 w-2/3 bg-surface-raised rounded" />
+                <div className="h-4 w-1/2 bg-surface-raised rounded" />
+                <div className="h-4 w-3/4 bg-surface-raised rounded" />
               </div>
             ) : response ? (
               <JsonViewer data={response.body} />
             ) : (
-              <div className="h-full min-h-[340px] flex flex-col items-center justify-center text-center px-4">
-                <p className="text-sm font-medium text-slate-200">No response yet</p>
-                <p className="mt-1.5 text-xs text-slate-400 max-w-sm leading-relaxed">
-                  Click any endpoint button on the left to inspect its JSON output, or enable
-                  auto-refresh to watch the demo match score update live.
+              <div className="h-full min-h-[260px] lg:min-h-[340px] flex flex-col items-center justify-center text-center px-3">
+                <p className="text-sm font-medium text-ink">No response yet</p>
+                <p className="mt-1.5 text-xs text-ink-muted max-w-sm leading-relaxed">
+                  Click any endpoint button to inspect its JSON output, or enable auto-refresh to
+                  watch the demo match score update live.
                 </p>
                 <button
                   type="button"
                   onClick={() => handleEndpointClick('/matches/demo')}
-                  className="mt-5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="mt-5 min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap cursor-pointer"
                 >
                   Call GET /matches/demo
                 </button>
