@@ -1,0 +1,333 @@
+import { config } from '../config.ts';
+import type {
+  BallEvent,
+  BatsmanState,
+  BowlerState,
+  InningsSummary,
+  MatchState,
+  MatchSummary,
+  TeamInfo,
+} from '../types.ts';
+
+/**
+ * Internal mutable state kept in memory for each live match.
+ * Separating this from the public MatchState prevents routes or callers from
+ * accidentally mutating server-authoritative data.
+ */
+export interface InternalMatchRecord {
+  id: string;
+  matchNumber: number;
+  title: string;
+  format: 'T20';
+  venue: string;
+  status: MatchState['status'];
+  totalOvers: number;
+  innings: 1 | 2;
+  teamA: TeamInfo;
+  teamB: TeamInfo;
+  battingTeam: TeamInfo;
+  bowlingTeam: TeamInfo;
+  score: number;
+  wickets: number;
+  legalBalls: number;
+  nextBatterIndex: number;
+  currentBowlerIndex: number;
+  striker: BatsmanState;
+  nonStriker: BatsmanState;
+  /** Per-bowler live figures keyed by bowler name for the current innings. */
+  bowlerStats: Map<string, BowlerState>;
+  currentBowlerName: string;
+  target: number | null;
+  firstInnings: InningsSummary | null;
+  lastResult: string | null;
+  /** Sequence counter for generated balls inside the current match instance. */
+  ballSequence: number;
+  /** Bounded chronological history of balls (oldest first, max MAX_BALL_HISTORY). */
+  balls: BallEvent[];
+  updatedAt: string;
+}
+
+export type MatchEventListener =
+  | { type: 'ball:new'; matchId: string; ball: BallEvent; state: MatchState }
+  | { type: 'innings:change'; matchId: string; message: string; state: MatchState }
+  | { type: 'match:reset'; matchId: string; previousResult: string; state: MatchState };
+
+type ListenerFn = (event: MatchEventListener) => void;
+
+/**
+ * Converts a legal delivery count into cricket over notation (e.g. 14 -> "2.2").
+ */
+export function formatOvers(legalBalls: number): string {
+  const completedOvers = Math.floor(legalBalls / config.ballsPerOver);
+  const ballsInOver = legalBalls % config.ballsPerOver;
+  return `${completedOvers}.${ballsInOver}`;
+}
+
+/**
+ * Computes run rate as runs per over, rounded to 2 decimal places.
+ */
+export function calculateRunRate(runs: number, legalBalls: number): number {
+  if (legalBalls <= 0) return 0;
+  const oversFloat = legalBalls / config.ballsPerOver;
+  return Number((runs / oversFloat).toFixed(2));
+}
+
+/**
+ * Builds a fresh batting stats object for a player walking to the crease.
+ */
+export function createBatsmanState(name: string, onStrike: boolean): BatsmanState {
+  return { name, runs: 0, balls: 0, fours: 0, sixes: 0, onStrike };
+}
+
+/**
+ * Builds a fresh bowling stats object for a bowler entering the attack.
+ */
+function createBowlerState(name: string): BowlerState {
+  return { name, overs: '0.0', legalBalls: 0, runsConceded: 0, wickets: 0 };
+}
+
+/**
+ * Creates a clean initial record for a new match between two teams.
+ */
+export function createMatchRecord(
+  id: string,
+  teamA: TeamInfo,
+  teamB: TeamInfo,
+  venue: string,
+  matchNumber: number,
+  lastResult: string | null = null,
+): InternalMatchRecord {
+  const battingTeam = teamA;
+  const bowlingTeam = teamB;
+  const openingBowlerName = bowlingTeam.bowlers[0];
+  const bowlerStats = new Map<string, BowlerState>();
+  bowlerStats.set(openingBowlerName, createBowlerState(openingBowlerName));
+
+  return {
+    id,
+    matchNumber,
+    title: `${teamA.name} vs ${teamB.name}`,
+    format: 'T20',
+    venue,
+    status: 'live',
+    totalOvers: config.totalOvers,
+    innings: 1,
+    teamA,
+    teamB,
+    battingTeam,
+    bowlingTeam,
+    score: 0,
+    wickets: 0,
+    legalBalls: 0,
+    nextBatterIndex: 2,
+    currentBowlerIndex: 0,
+    striker: createBatsmanState(battingTeam.players[0], true),
+    nonStriker: createBatsmanState(battingTeam.players[1], false),
+    bowlerStats,
+    currentBowlerName: openingBowlerName,
+    target: null,
+    firstInnings: null,
+    lastResult,
+    ballSequence: 0,
+    balls: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * In-memory repository for live matches and their recent ball histories.
+ * Uses a Map so adding more matches later (e.g. from a real feed or DB) is straightforward.
+ */
+class MatchStore {
+  private readonly matches = new Map<string, InternalMatchRecord>();
+  private readonly listeners = new Set<ListenerFn>();
+
+  /**
+   * Registers a callback (used by the WebSocket hub) to receive real-time events.
+   * Returns an unsubscribe function.
+   */
+  public subscribe(listener: ListenerFn): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(event: MatchEventListener): void {
+    for (const listener of this.listeners) {
+      listener(event);
+    }
+  }
+
+  /**
+   * Inserts or replaces a match record in memory.
+   */
+  public setMatch(record: InternalMatchRecord): void {
+    this.matches.set(record.id, record);
+  }
+
+  /**
+   * Returns the mutable internal record for simulator updates.
+   */
+  public getRecord(matchId: string): InternalMatchRecord | undefined {
+    return this.matches.get(matchId);
+  }
+
+  /**
+   * Ensures a bowler entry exists in the current innings stats map and returns it.
+   */
+  public getOrCreateBowlerStats(record: InternalMatchRecord, name: string): BowlerState {
+    let stats = record.bowlerStats.get(name);
+    if (!stats) {
+      stats = createBowlerState(name);
+      record.bowlerStats.set(name, stats);
+    }
+    return stats;
+  }
+
+  /**
+   * Returns a shallow, read-only public snapshot of a match's live state.
+   */
+  public getMatchState(matchId: string): MatchState | null {
+    const record = this.matches.get(matchId);
+    if (!record) return null;
+    return this.toPublicState(record);
+  }
+
+  /**
+   * Lists lightweight summaries for all active matches.
+   */
+  public listMatches(): MatchSummary[] {
+    return Array.from(this.matches.values()).map((record) => ({
+      id: record.id,
+      matchNumber: record.matchNumber,
+      title: record.title,
+      format: record.format,
+      venue: record.venue,
+      status: record.status,
+      innings: record.innings,
+      battingTeam: { code: record.battingTeam.code, name: record.battingTeam.name },
+      bowlingTeam: { code: record.bowlingTeam.code, name: record.bowlingTeam.name },
+      score: record.score,
+      wickets: record.wickets,
+      overs: formatOvers(record.legalBalls),
+      runRate: calculateRunRate(record.score, record.legalBalls),
+      target: record.target,
+      lastResult: record.lastResult,
+      updatedAt: record.updatedAt,
+    }));
+  }
+
+  /**
+   * Returns up to `limit` most recent balls for a match (newest first).
+   */
+  public getRecentBalls(matchId: string, limit: number): BallEvent[] | null {
+    const record = this.matches.get(matchId);
+    if (!record) return null;
+
+    const start = Math.max(0, record.balls.length - limit);
+    return record.balls.slice(start).reverse().map((ball) => ({ ...ball }));
+  }
+
+  /**
+   * Appends a ball to the bounded in-memory history and emits a `ball:new` event.
+   */
+  public recordBall(record: InternalMatchRecord, ball: BallEvent): MatchState {
+    record.balls.push(ball);
+
+    // Keep memory usage constant even when the demo match runs indefinitely.
+    if (record.balls.length > config.maxBallHistory) {
+      record.balls.splice(0, record.balls.length - config.maxBallHistory);
+    }
+
+    record.updatedAt = ball.timestamp;
+    const state = this.toPublicState(record);
+    this.emit({ type: 'ball:new', matchId: record.id, ball, state });
+    return state;
+  }
+
+  /**
+   * Notifies listeners that the match transitioned from innings 1 to innings 2.
+   */
+  public notifyInningsChange(record: InternalMatchRecord, message: string): MatchState {
+    record.updatedAt = new Date().toISOString();
+    const state = this.toPublicState(record);
+    this.emit({ type: 'innings:change', matchId: record.id, message, state });
+    return state;
+  }
+
+  /**
+   * Replaces a finished match with a fresh one and emits a `match:reset` event.
+   */
+  public resetMatch(
+    nextRecord: InternalMatchRecord,
+    previousResult: string,
+  ): MatchState {
+    this.matches.set(nextRecord.id, nextRecord);
+    const state = this.toPublicState(nextRecord);
+    this.emit({
+      type: 'match:reset',
+      matchId: nextRecord.id,
+      previousResult,
+      state,
+    });
+    return state;
+  }
+
+  public getMatchCount(): number {
+    return this.matches.size;
+  }
+
+  /**
+   * Projects an internal record into the exact shape exposed by REST and WebSocket APIs.
+   */
+  private toPublicState(record: InternalMatchRecord): MatchState {
+    const currentBowler = this.getOrCreateBowlerStats(record, record.currentBowlerName);
+    const runRate = calculateRunRate(record.score, record.legalBalls);
+
+    let requiredRunRate: number | null = null;
+    if (record.innings === 2 && record.target !== null) {
+      const runsRemaining = Math.max(0, record.target - record.score);
+      const ballsRemaining = record.totalOvers * config.ballsPerOver - record.legalBalls;
+      requiredRunRate =
+        runsRemaining === 0
+          ? 0
+          : ballsRemaining > 0
+            ? Number((runsRemaining / (ballsRemaining / config.ballsPerOver)).toFixed(2))
+            : null;
+    }
+
+    return {
+      id: record.id,
+      matchNumber: record.matchNumber,
+      title: record.title,
+      format: record.format,
+      venue: record.venue,
+      status: record.status,
+      totalOvers: record.totalOvers,
+      innings: record.innings,
+      battingTeam: { code: record.battingTeam.code, name: record.battingTeam.name },
+      bowlingTeam: { code: record.bowlingTeam.code, name: record.bowlingTeam.name },
+      score: record.score,
+      wickets: record.wickets,
+      overs: formatOvers(record.legalBalls),
+      legalBalls: record.legalBalls,
+      currentBatsmen: [
+        { ...record.striker, onStrike: true },
+        { ...record.nonStriker, onStrike: false },
+      ],
+      currentBowler: { ...currentBowler },
+      runRate,
+      requiredRunRate,
+      target: record.target,
+      firstInnings: record.firstInnings ? { ...record.firstInnings } : null,
+      lastResult: record.lastResult,
+      // Last 12 deliveries in chronological order so ball strips read left-to-right.
+      last12Balls: record.balls.slice(-12).map((ball) => ({ ...ball })),
+      updatedAt: record.updatedAt,
+    };
+  }
+}
+
+// Export a singleton store shared by the simulator, REST routes, and WebSocket hub.
+export const matchStore = new MatchStore();
