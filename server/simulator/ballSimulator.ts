@@ -1,5 +1,7 @@
 import { config } from '../config.ts';
 import { AUSTRALIA, DEMO_VENUE, INDIA } from '../data/teams.ts';
+import { getLastBallsChronological, getMaxBallSequence } from '../db/ballsRepo.ts';
+import { loadMatchRecord } from '../db/matchesRepo.ts';
 import {
   createBatsmanState,
   createMatchRecord,
@@ -188,14 +190,23 @@ class BallSimulator {
     if (this.isRunning) return;
 
     if (!matchStore.getRecord(config.demoMatchId)) {
-      const initialRecord = createMatchRecord(
-        config.demoMatchId,
-        INDIA,
-        AUSTRALIA,
-        DEMO_VENUE,
-        1,
-      );
-      matchStore.setMatch(initialRecord);
+      const restored = this.tryRestoreDemoMatch();
+      if (restored) {
+        matchStore.setMatch(restored);
+        console.log(
+          `[simulator] Restored match "${restored.id}" (#${restored.matchNumber}, ${restored.score}/${restored.wickets} in ${formatOvers(restored.legalBalls)} ov, ${restored.balls.length} balls loaded).`,
+        );
+      } else {
+        const initialRecord = createMatchRecord(
+          config.demoMatchId,
+          INDIA,
+          AUSTRALIA,
+          DEMO_VENUE,
+          1,
+        );
+        matchStore.setMatch(initialRecord);
+        console.log(`[simulator] Starting fresh demo match "${config.demoMatchId}".`);
+      }
     }
 
     this.isRunning = true;
@@ -225,6 +236,36 @@ class BallSimulator {
       intervalMs: config.demoBallIntervalMs,
       matchId: config.demoMatchId,
     };
+  }
+
+  /**
+   * Attempts to restore the demo match state and its last 500 balls from SQLite.
+   * Returns null if no match has been saved yet or if loading fails for any reason,
+   * so the simulator cleanly falls back to starting a fresh match.
+   */
+  private tryRestoreDemoMatch(): InternalMatchRecord | null {
+    try {
+      const saved = loadMatchRecord(config.demoMatchId);
+      if (!saved) {
+        return null;
+      }
+
+      const balls = getLastBallsChronological(config.demoMatchId, config.restoreBallLimit);
+      const maxDbSequence = getMaxBallSequence(config.demoMatchId);
+
+      return {
+        ...saved,
+        // Ensure the next ball sequence is strictly greater than any row already in SQLite.
+        ballSequence: Math.max(saved.ballSequence, maxDbSequence),
+        balls,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[simulator] Failed to restore match "${config.demoMatchId}" from SQLite (${message}). Starting fresh.`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -313,9 +354,11 @@ class BallSimulator {
     matchStore.recordBall(record, ball);
 
     // 6. Rotate strike on odd runs scored (off bat or byes).
+    let stateMutatedAfterBall = false;
     const runsThatRotateStrike = outcome.runs + (outcome.extras === 'bye' ? outcome.extraRuns : 0);
     if (!outcome.isWicket && runsThatRotateStrike % 2 === 1) {
       swapStrike(record);
+      stateMutatedAfterBall = true;
     }
 
     // 7. Rotate strike & change bowler at the end of every completed over.
@@ -342,6 +385,8 @@ class BallSimulator {
           DEMO_VENUE,
           nextMatchNumber,
           result,
+          // Keep ball sequence strictly increasing across matches so DB history pagination never collides.
+          record.ballSequence,
         );
         matchStore.resetMatch(freshMatch, result);
         console.log(`[simulator] Match ended (${result}). Auto-starting match #${nextMatchNumber}.`);
@@ -352,6 +397,12 @@ class BallSimulator {
     if (isOverComplete) {
       swapStrike(record);
       rotateBowler(record);
+      stateMutatedAfterBall = true;
+    }
+
+    // Persist striker/non-striker and bowler changes so restarts resume on the exact next ball.
+    if (stateMutatedAfterBall) {
+      matchStore.persistMatch(record);
     }
   }
 }

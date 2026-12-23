@@ -1,4 +1,6 @@
 import { config } from '../config.ts';
+import { insertBall } from '../db/ballsRepo.ts';
+import { upsertMatch } from '../db/matchesRepo.ts';
 import type {
   BallEvent,
   BatsmanState,
@@ -96,6 +98,7 @@ export function createMatchRecord(
   venue: string,
   matchNumber: number,
   lastResult: string | null = null,
+  startingSequence = 0,
 ): InternalMatchRecord {
   const battingTeam = teamA;
   const bowlingTeam = teamB;
@@ -128,7 +131,7 @@ export function createMatchRecord(
     target: null,
     firstInnings: null,
     lastResult,
-    ballSequence: 0,
+    ballSequence: startingSequence,
     balls: [],
     updatedAt: new Date().toISOString(),
   };
@@ -160,10 +163,24 @@ class MatchStore {
   }
 
   /**
-   * Inserts or replaces a match record in memory.
+   * Inserts or replaces a match record in memory and persists it to SQLite.
    */
   public setMatch(record: InternalMatchRecord): void {
     this.matches.set(record.id, record);
+    this.persistMatch(record);
+  }
+
+  /**
+   * Safely persists the current match snapshot to SQLite.
+   * Errors are logged rather than thrown so transient disk glitches never stop the live loop.
+   */
+  public persistMatch(record: InternalMatchRecord): void {
+    try {
+      upsertMatch(record);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[store] Failed to persist match "${record.id}":`, message);
+    }
   }
 
   /**
@@ -235,12 +252,23 @@ class MatchStore {
   public recordBall(record: InternalMatchRecord, ball: BallEvent): MatchState {
     record.balls.push(ball);
 
-    // Keep memory usage constant even when the demo match runs indefinitely.
-    if (record.balls.length > config.maxBallHistory) {
-      record.balls.splice(0, record.balls.length - config.maxBallHistory);
+    // Keep memory usage bounded while preserving up to restoreBallLimit balls loaded from SQLite.
+    const memoryCap = Math.max(config.maxBallHistory, config.restoreBallLimit);
+    if (record.balls.length > memoryCap) {
+      record.balls.splice(0, record.balls.length - memoryCap);
     }
 
     record.updatedAt = ball.timestamp;
+
+    // Persist the match row before inserting the ball so the foreign key always exists.
+    this.persistMatch(record);
+    try {
+      insertBall(ball);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[store] Failed to persist ball "${ball.id}":`, message);
+    }
+
     const state = this.toPublicState(record);
     this.emit({ type: 'ball:new', matchId: record.id, ball, state });
     return state;
@@ -251,6 +279,7 @@ class MatchStore {
    */
   public notifyInningsChange(record: InternalMatchRecord, message: string): MatchState {
     record.updatedAt = new Date().toISOString();
+    this.persistMatch(record);
     const state = this.toPublicState(record);
     this.emit({ type: 'innings:change', matchId: record.id, message, state });
     return state;
@@ -264,6 +293,7 @@ class MatchStore {
     previousResult: string,
   ): MatchState {
     this.matches.set(nextRecord.id, nextRecord);
+    this.persistMatch(nextRecord);
     const state = this.toPublicState(nextRecord);
     this.emit({
       type: 'match:reset',

@@ -35,6 +35,10 @@ export const config = {
   demoMatchId: 'demo',
   demoBallIntervalMs: parsePositiveInt(process.env.DEMO_BALL_INTERVAL_MS, 3000),
   maxBallHistory: parsePositiveInt(process.env.MAX_BALL_HISTORY, 300),
+  /** Number of recent balls loaded from SQLite on server restart. */
+  restoreBallLimit: 500,
+  /** Path to the SQLite database file (relative to project root or absolute). */
+  databasePath: process.env.DATABASE_PATH?.trim() || './data/krikbuzz.db',
   totalOvers: 20,
   maxWickets: 10,
   ballsPerOver: 6,

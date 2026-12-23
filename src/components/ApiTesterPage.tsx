@@ -34,9 +34,24 @@ const ENDPOINTS: EndpointDef[] = [
     path: '/matches/demo/balls?limit=10',
     description: 'Ten most recent simulated deliveries (newest first).',
   },
+  {
+    id: 'history',
+    label: 'GET /matches/demo/history?limit=20',
+    path: '/matches/demo/history?limit=20',
+    description: 'Older balls from the database (newest first, paginated).',
+  },
 ];
 
+type HttpMethod = 'GET' | 'POST';
+
+interface ActiveRequest {
+  method: HttpMethod;
+  path: string;
+  body?: unknown;
+}
+
 interface ApiResponseState {
+  method: HttpMethod;
   path: string;
   status: number;
   statusText: string;
@@ -96,65 +111,81 @@ function formatClockTime(iso: string): string {
  * inspected manually alongside the main live match centre at "/".
  */
 export function ApiTesterPage() {
-  const [activePath, setActivePath] = useState<string | null>(null);
+  const [activeRequest, setActiveRequest] = useState<ActiveRequest | null>(null);
   const [response, setResponse] = useState<ApiResponseState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [autoRefreshDemo, setAutoRefreshDemo] = useState(false);
   const [copied, setCopied] = useState(false);
   const [demoSnapshot, setDemoSnapshot] = useState<DemoScoreSnapshot | null>(null);
+  const [displayName, setDisplayName] = useState('');
+  const [userIdInput, setUserIdInput] = useState('');
 
   const requestCounter = useRef(0);
   const copyTimeoutRef = useRef<number | null>(null);
 
-  const fetchEndpoint = useCallback(async (path: string, quiet = false) => {
-    const requestId = ++requestCounter.current;
-    setActivePath(path);
-    if (!quiet) {
-      setIsLoading(true);
-    }
-    setError(null);
+  const sendRequest = useCallback(
+    async (method: HttpMethod, path: string, body?: unknown, quiet = false) => {
+      const requestId = ++requestCounter.current;
+      setActiveRequest({ method, path, body });
+      if (!quiet) {
+        setIsLoading(true);
+      }
+      setError(null);
 
-    const started = performance.now();
-    try {
-      const res = await fetch(path, {
-        headers: { Accept: 'application/json' },
-      });
-      const durationMs = Math.round(performance.now() - started);
-
-      let parsedBody: unknown;
-      const text = await res.text();
+      const started = performance.now();
       try {
-        parsedBody = JSON.parse(text);
-      } catch {
-        parsedBody = { raw: text };
-      }
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        const init: RequestInit = { method, headers };
+        if (method === 'POST' && body !== undefined) {
+          headers['Content-Type'] = 'application/json';
+          init.body = JSON.stringify(body);
+        }
 
-      if (requestId !== requestCounter.current) return;
+        const res = await fetch(path, init);
+        const durationMs = Math.round(performance.now() - started);
 
-      setResponse({
-        path,
-        status: res.status,
-        statusText: res.statusText || (res.ok ? 'OK' : 'Error'),
-        ok: res.ok,
-        durationMs,
-        fetchedAt: new Date().toISOString(),
-        body: parsedBody,
-      });
+        let parsedBody: unknown;
+        const text = await res.text();
+        try {
+          parsedBody = JSON.parse(text);
+        } catch {
+          parsedBody = { raw: text };
+        }
 
-      if (path === '/matches/demo' && res.ok) {
-        const snapshot = extractDemoSnapshot(parsedBody);
-        if (snapshot) setDemoSnapshot(snapshot);
+        if (requestId !== requestCounter.current) return;
+
+        setResponse({
+          method,
+          path,
+          status: res.status,
+          statusText: res.statusText || (res.ok ? 'OK' : 'Error'),
+          ok: res.ok,
+          durationMs,
+          fetchedAt: new Date().toISOString(),
+          body: parsedBody,
+        });
+
+        if (method === 'GET' && path === '/matches/demo' && res.ok) {
+          const snapshot = extractDemoSnapshot(parsedBody);
+          if (snapshot) setDemoSnapshot(snapshot);
+        }
+      } catch (err) {
+        if (requestId !== requestCounter.current) return;
+        setError(err instanceof Error ? err.message : 'Request failed.');
+      } finally {
+        if (requestId === requestCounter.current) {
+          setIsLoading(false);
+        }
       }
-    } catch (err) {
-      if (requestId !== requestCounter.current) return;
-      setError(err instanceof Error ? err.message : 'Request failed.');
-    } finally {
-      if (requestId === requestCounter.current) {
-        setIsLoading(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
+
+  const fetchEndpoint = useCallback(
+    (path: string, quiet = false) => sendRequest('GET', path, undefined, quiet),
+    [sendRequest],
+  );
 
   useEffect(() => {
     if (!autoRefreshDemo) return;
@@ -183,6 +214,27 @@ export function ApiTesterPage() {
     }
     void fetchEndpoint(path, false);
   };
+
+  const handleCreateUserSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (autoRefreshDemo) {
+      setAutoRefreshDemo(false);
+    }
+    void sendRequest('POST', '/users', { displayName }, false);
+  };
+
+  const handleGetUserSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmedId = userIdInput.trim();
+    if (!trimmedId) return;
+    if (autoRefreshDemo) {
+      setAutoRefreshDemo(false);
+    }
+    void sendRequest('GET', `/users/${encodeURIComponent(trimmedId)}`, undefined, false);
+  };
+
+  const activePath = activeRequest?.path ?? null;
+  const activeMethod = activeRequest?.method ?? 'GET';
 
   const handleCopyJson = async () => {
     if (!response) return;
@@ -223,7 +275,7 @@ export function ApiTesterPage() {
 
           <div className="mt-4 flex flex-col gap-2">
             {ENDPOINTS.map((endpoint) => {
-              const isSelected = activePath === endpoint.path;
+              const isSelected = activeMethod === 'GET' && activePath === endpoint.path;
               return (
                 <button
                   key={endpoint.id}
@@ -253,6 +305,69 @@ export function ApiTesterPage() {
                 </button>
               );
             })}
+          </div>
+
+          <div className="mt-6 pt-5 border-t border-line space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-ink">Users</h3>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                Test user creation and lookup endpoints.
+              </p>
+            </div>
+
+            <form onSubmit={handleCreateUserSubmit} className="space-y-2">
+              <label
+                htmlFor="api-tester-display-name"
+                className="block font-mono text-xs font-medium text-ink-secondary"
+              >
+                POST /users
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="api-tester-display-name"
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="displayName"
+                  autoComplete="off"
+                  className="min-w-0 flex-1 min-h-[44px] sm:min-h-[38px] px-3 py-2 text-sm bg-surface-subtle border border-line rounded-lg text-ink placeholder:text-ink-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:border-accent"
+                />
+                <button
+                  type="submit"
+                  disabled={isLoading || !displayName.trim()}
+                  className="min-h-[44px] sm:min-h-[38px] px-3.5 py-2 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+                >
+                  Create user
+                </button>
+              </div>
+            </form>
+
+            <form onSubmit={handleGetUserSubmit} className="space-y-2">
+              <label
+                htmlFor="api-tester-user-id"
+                className="block font-mono text-xs font-medium text-ink-secondary"
+              >
+                GET /users/:id
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="api-tester-user-id"
+                  type="text"
+                  value={userIdInput}
+                  onChange={(e) => setUserIdInput(e.target.value)}
+                  placeholder="Paste user id"
+                  autoComplete="off"
+                  className="min-w-0 flex-1 min-h-[44px] sm:min-h-[38px] px-3 py-2 text-sm font-mono bg-surface-subtle border border-line rounded-lg text-ink placeholder:text-ink-muted placeholder:font-sans focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:border-accent"
+                />
+                <button
+                  type="submit"
+                  disabled={isLoading || !userIdInput.trim()}
+                  className="min-h-[44px] sm:min-h-[38px] px-3.5 py-2 text-xs font-medium text-ink bg-surface-raised hover:bg-line-strong border border-line-strong disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+                >
+                  Get user
+                </button>
+              </div>
+            </form>
           </div>
 
           <div className="mt-6 pt-5 border-t border-line">
@@ -330,7 +445,7 @@ export function ApiTesterPage() {
           <div className="px-4 sm:px-5 py-3 bg-header border-b border-line flex flex-wrap items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums">
               <span className="text-ink font-medium break-all sm:truncate">
-                {activePath ? `GET ${activePath}` : 'Response'}
+                {activeRequest ? `${activeRequest.method} ${activeRequest.path}` : 'Response'}
               </span>
               {response ? (
                 <>
@@ -371,10 +486,12 @@ export function ApiTesterPage() {
               <div className="py-10 text-center">
                 <p className="text-sm font-medium text-rose-400">Request failed</p>
                 <p className="mt-1.5 text-xs text-ink-muted font-mono break-words">{error}</p>
-                {activePath ? (
+                {activeRequest ? (
                   <button
                     type="button"
-                    onClick={() => void fetchEndpoint(activePath, false)}
+                    onClick={() =>
+                      void sendRequest(activeRequest.method, activeRequest.path, activeRequest.body, false)
+                    }
                     className="mt-4 min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover rounded-lg transition-all duration-150 active:scale-[0.98] cursor-pointer"
                   >
                     Retry request
