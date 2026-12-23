@@ -30,6 +30,7 @@ interface BallRow {
 function mapBallRow(row: BallRow): BallEvent {
   return {
     id: row.id,
+    seq: row.sequence,
     sequence: row.sequence,
     matchId: row.match_id,
     innings: (row.innings === 2 ? 2 : 1) as 1 | 2,
@@ -80,6 +81,7 @@ let insertBallStmt: Database.Statement<
 > | null = null;
 let selectLatestBallsStmt: Database.Statement<[string, number], BallRow> | null = null;
 let selectBallsBeforeStmt: Database.Statement<[string, number, number], BallRow> | null = null;
+let selectBallsSinceStmt: Database.Statement<[string, number, number], BallRow> | null = null;
 let selectMaxSequenceStmt: Database.Statement<[string], { max_seq: number | null }> | null = null;
 
 function getStatements() {
@@ -89,6 +91,7 @@ function getStatements() {
     !insertBallStmt ||
     !selectLatestBallsStmt ||
     !selectBallsBeforeStmt ||
+    !selectBallsSinceStmt ||
     !selectMaxSequenceStmt
   ) {
     cachedDb = db;
@@ -123,6 +126,17 @@ function getStatements() {
       LIMIT ?
     `);
 
+    selectBallsSinceStmt = db.prepare<[string, number, number], BallRow>(`
+      SELECT
+        id, match_id, innings, over, ball_in_over, sequence,
+        batsman, bowler, runs, extras, extra_runs, total_runs,
+        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+      FROM balls
+      WHERE match_id = ? AND sequence > ?
+      ORDER BY sequence ASC
+      LIMIT ?
+    `);
+
     selectMaxSequenceStmt = db.prepare<[string], { max_seq: number | null }>(`
       SELECT MAX(sequence) AS max_seq
       FROM balls
@@ -133,6 +147,7 @@ function getStatements() {
     insertBallStmt,
     selectLatestBallsStmt,
     selectBallsBeforeStmt,
+    selectBallsSinceStmt,
     selectMaxSequenceStmt,
   };
 }
@@ -188,6 +203,16 @@ export function getBallHistory(
     beforeSequence !== undefined
       ? selectBallsBeforeStmt.all(matchId, beforeSequence, limit)
       : selectLatestBallsStmt.all(matchId, limit);
+  return rows.map(mapBallRow);
+}
+
+/**
+ * Returns all balls strictly after `sinceSeq` in ascending `seq` order (oldest first).
+ * Used by both `GET /api/matches/:id/balls?since=<seq>` and WebSocket replay.
+ */
+export function getBallsSince(matchId: string, sinceSeq: number, limit: number): BallEvent[] {
+  const { selectBallsSinceStmt } = getStatements();
+  const rows = selectBallsSinceStmt.all(matchId, sinceSeq, limit);
   return rows.map(mapBallRow);
 }
 

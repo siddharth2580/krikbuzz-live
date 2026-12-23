@@ -9,13 +9,24 @@ export type WicketType = 'bowled' | 'caught' | 'lbw' | 'run-out' | 'stumped';
 
 export type MatchStatus = 'live' | 'innings_break' | 'completed';
 
+export type UserRole = 'fan' | 'admin';
+
+export interface PublicUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+}
+
 /**
  * Represents a single simulated delivery in a match.
  */
 export interface BallEvent {
   /** Unique identifier for idempotent handling on WebSocket clients. */
   id: string;
-  /** Monotonically increasing delivery counter within the current match instance. */
+  /** Strictly increasing integer sequence per match (API contract field). */
+  seq: number;
+  /** Alias kept alongside `seq` for existing UI components. */
   sequence: number;
   /** Match identifier (e.g. "demo"). */
   matchId: string;
@@ -171,6 +182,7 @@ export interface WsClientMessage {
  */
 export type WsServerMessage =
   | { type: 'match:snapshot'; matchId: string; data: MatchState }
+  | { type: 'ball'; seq: number; ball: BallEvent; state: MatchState }
   | { type: 'ball:new'; matchId: string; data: { ball: BallEvent; state: MatchState } }
   | { type: 'innings:change'; matchId: string; data: { message: string; state: MatchState } }
   | { type: 'match:reset'; matchId: string; data: { previousResult: string; state: MatchState } }

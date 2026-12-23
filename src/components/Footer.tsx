@@ -3,7 +3,7 @@ import { Github, Globe, Instagram } from 'lucide-react';
 import { RedditBrandIcon, ThreadsBrandIcon, XBrandIcon } from './BrandIcons.tsx';
 import { RevealSection } from './RevealSection.tsx';
 
-export type AppRoute = '/' | '/api-tester' | '/about' | '/terms' | '/privacy';
+export type AppRoute = '/' | '/api-tester' | '/about' | '/terms' | '/privacy' | '/login' | '/signup';
 
 /**
  * Single config object for all external social and portfolio links.

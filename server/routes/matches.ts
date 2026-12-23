@@ -1,15 +1,17 @@
 import { Router } from 'express';
 import { config } from '../config.ts';
-import { getBallHistory } from '../db/ballsRepo.ts';
+import { getBallHistory, getBallsSince } from '../db/ballsRepo.ts';
 import { matchExists } from '../db/matchesRepo.ts';
+import { requireAuth, requireRole } from '../middleware/auth.ts';
 import { matchStore } from '../services/matchStore.ts';
+import { ballSimulator } from '../simulator/ballSimulator.ts';
 
 export const matchesRouter = Router();
 
 const VALID_MATCH_ID = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /**
- * GET /matches
+ * GET /api/matches
  * Lists all active matches (including the always-live "demo" match) with summary stats.
  */
 matchesRouter.get('/matches', (_req, res) => {
@@ -21,7 +23,7 @@ matchesRouter.get('/matches', (_req, res) => {
 });
 
 /**
- * GET /matches/:id
+ * GET /api/matches/:id
  * Returns the full live state for a single match: score, wickets, overs,
  * current batsmen, current bowler, run rate, target (2nd innings), and last 12 balls.
  */
@@ -42,15 +44,49 @@ matchesRouter.get('/matches/:id', (req, res) => {
 });
 
 /**
- * GET /matches/:id/balls?limit=50
- * Returns recent balls for a match (newest first).
- * Validates and clamps `limit` between 1 and MAX_BALL_HISTORY (default 50).
+ * GET /api/matches/:id/balls
+ *
+ * Two modes:
+ * 1. With `?since=<seq>`: returns `{ balls: [...] }` containing every ball with
+ *    `seq > since`, oldest first, capped at 5000 (read from SQLite so replay works
+ *    even across server restarts).
+ * 2. Without `since`: returns the last 50 balls (or `?limit=<n>` up to maxBallHistory).
  */
 matchesRouter.get('/matches/:id/balls', (req, res) => {
   const matchId = req.params.id;
   if (!VALID_MATCH_ID.test(matchId)) {
     res.status(400).json({ error: 'Invalid match ID format.' });
     return;
+  }
+
+  const rawSince = req.query.since;
+  if (rawSince !== undefined && rawSince !== '') {
+    if (typeof rawSince !== 'string' || !/^\d+$/.test(rawSince)) {
+      res.status(400).json({ error: 'Query parameter "since" must be a non-negative integer.' });
+      return;
+    }
+    const sinceSeq = Number.parseInt(rawSince, 10);
+    if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) {
+      res.status(400).json({ error: 'Query parameter "since" must be a non-negative integer.' });
+      return;
+    }
+
+    try {
+      const existsInMemory = Boolean(matchStore.getRecord(matchId));
+      if (!existsInMemory && !matchExists(matchId)) {
+        res.status(404).json({ error: `Match "${matchId}" not found.` });
+        return;
+      }
+
+      const balls = getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
+      res.json({ balls });
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[matches] Failed to fetch balls since ${sinceSeq} for "${matchId}":`, message);
+      res.status(500).json({ error: 'Failed to load balls.' });
+      return;
+    }
   }
 
   let limit = 50;
@@ -84,7 +120,7 @@ matchesRouter.get('/matches/:id/balls', (req, res) => {
 });
 
 /**
- * GET /matches/:id/history?limit=100&before=<sequence>
+ * GET /api/matches/:id/history?limit=100&before=<sequence>
  * Returns older balls directly from SQLite for pagination (newest first).
  * - `limit`: default 100, minimum 1, capped at 200.
  * - `before`: optional sequence cursor; returns only balls with sequence < before.
@@ -134,8 +170,7 @@ matchesRouter.get('/matches/:id/history', (req, res) => {
     }
 
     const balls = getBallHistory(matchId, limit, before);
-    // Provide the oldest sequence in this page as a ready-to-use cursor for the next page.
-    const nextBefore = balls.length === limit ? balls[balls.length - 1].sequence : null;
+    const nextBefore = balls.length === limit ? balls[balls.length - 1].seq : null;
 
     res.json({
       matchId,
@@ -151,4 +186,51 @@ matchesRouter.get('/matches/:id/history', (req, res) => {
     console.error(`[matches] Failed to load history for "${matchId}":`, message);
     res.status(500).json({ error: 'Failed to load match history.' });
   }
+});
+
+/**
+ * POST /api/matches/:id/simulate
+ * Admin-only simulator control (401 without valid JWT, 403 for 'fan').
+ * Body: { action: "reset" | "next" }
+ * - "next": immediately generates and broadcasts one extra ball.
+ * - "reset": starts a fresh match while keeping `seq` strictly increasing.
+ */
+matchesRouter.post('/matches/:id/simulate', requireAuth, requireRole('admin'), (req, res) => {
+  const matchId = req.params.id;
+  if (!VALID_MATCH_ID.test(matchId)) {
+    res.status(400).json({ error: 'Invalid match ID format.' });
+    return;
+  }
+
+  const body = req.body as { action?: unknown } | undefined;
+  const action = body?.action;
+  if (action !== 'next' && action !== 'reset') {
+    res.status(400).json({ error: 'Field "action" must be either "next" or "reset".' });
+    return;
+  }
+
+  if (action === 'next') {
+    const result = ballSimulator.triggerNextBall(matchId);
+    if (!result) {
+      res.status(404).json({ error: `Match "${matchId}" not found.` });
+      return;
+    }
+    res.status(200).json({
+      action: 'next',
+      ball: result.ball,
+      state: result.state,
+    });
+    return;
+  }
+
+  const state = ballSimulator.forceResetMatch(matchId);
+  if (!state) {
+    res.status(404).json({ error: `Match "${matchId}" not found.` });
+    return;
+  }
+
+  res.status(200).json({
+    action: 'reset',
+    state,
+  });
 });

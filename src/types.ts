@@ -9,8 +9,18 @@ export type WicketType = 'bowled' | 'caught' | 'lbw' | 'run-out' | 'stumped';
 
 export type MatchStatus = 'live' | 'innings_break' | 'completed';
 
+export type UserRole = 'fan' | 'admin';
+
+export interface PublicUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+}
+
 export interface BallEvent {
   id: string;
+  seq: number;
   sequence: number;
   matchId: string;
   innings: 1 | 2;
@@ -84,6 +94,7 @@ export interface MatchState {
 
 export type WsServerMessage =
   | { type: 'match:snapshot'; matchId: string; data: MatchState }
+  | { type: 'ball'; seq: number; ball: BallEvent; state: MatchState }
   | { type: 'ball:new'; matchId: string; data: { ball: BallEvent; state: MatchState } }
   | { type: 'innings:change'; matchId: string; data: { message: string; state: MatchState } }
   | { type: 'match:reset'; matchId: string; data: { previousResult: string; state: MatchState } }

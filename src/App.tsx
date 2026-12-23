@@ -1,12 +1,14 @@
-import { useEffect, useState, type MouseEvent } from 'react';
-import { Menu, X } from 'lucide-react';
+import { useCallback, useEffect, useState, type MouseEvent } from 'react';
+import { LogOut, Menu, User, X } from 'lucide-react';
 import { ApiTesterPage } from './components/ApiTesterPage.tsx';
 import { BallFeed } from './components/BallFeed.tsx';
 import { ConnectionStatus } from './components/ConnectionStatus.tsx';
 import { Footer, type AppRoute } from './components/Footer.tsx';
 import { Scoreboard } from './components/Scoreboard.tsx';
+import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { useMatchSocket } from './hooks/useMatchSocket.ts';
 import { AboutPage } from './pages/AboutPage.tsx';
+import { AuthPage } from './pages/AuthPage.tsx';
 import { PrivacyPage } from './pages/PrivacyPage.tsx';
 import { TermsPage } from './pages/TermsPage.tsx';
 
@@ -31,7 +33,6 @@ function MatchCentrePage() {
 
   return (
     <main className="w-full min-w-0 flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-5 lg:py-6 flex flex-col gap-4 lg:gap-5">
-      {/* Subtle row pairing match heading with live WebSocket telemetry */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
         <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-ink">
@@ -49,7 +50,6 @@ function MatchCentrePage() {
         />
       </div>
 
-      {/* Inline non-blocking dark banner if connection drops */}
       {errorMessage && connectionState !== 'live' ? (
         <div
           role="alert"
@@ -66,14 +66,11 @@ function MatchCentrePage() {
         </div>
       ) : null}
 
-      {/* Full-width responsive grid: single column on mobile/tablet, 40% / 60% items-start on desktop */}
       <div className="grid grid-cols-1 lg:grid-cols-[2fr_3fr] gap-5 lg:gap-6 items-start">
-        {/* Left column (~40%): natural height scoreboard, sticky on desktop while scrolling */}
         <div className="min-w-0 lg:sticky lg:top-20">
           <Scoreboard match={matchState} notice={notice} />
         </div>
 
-        {/* Right column (~60%): ball-by-ball commentary feed with internal desktop scroll */}
         <div className="min-w-0">
           <BallFeed
             balls={balls}
@@ -95,13 +92,12 @@ function resolveRoute(pathname: string): AppRoute {
   if (cleaned === '/about') return '/about';
   if (cleaned === '/terms') return '/terms';
   if (cleaned === '/privacy') return '/privacy';
+  if (cleaned === '/login') return '/login';
+  if (cleaned === '/signup') return '/signup';
   return '/';
 }
 
-/**
- * Renders the active page component for the current route.
- */
-function renderRouteView(route: AppRoute) {
+function renderRouteView(route: AppRoute, navigateToPath: (target: AppRoute) => void) {
   switch (route) {
     case '/api-tester':
       return <ApiTesterPage />;
@@ -111,16 +107,20 @@ function renderRouteView(route: AppRoute) {
       return <TermsPage />;
     case '/privacy':
       return <PrivacyPage />;
+    case '/login':
+      return <AuthPage initialMode="login" onNavigatePath={navigateToPath} />;
+    case '/signup':
+      return <AuthPage initialMode="signup" onNavigatePath={navigateToPath} />;
     default:
       return <MatchCentrePage />;
   }
 }
 
-export default function App() {
+function AppShell() {
+  const { user, logout } = useAuth();
   const [route, setRoute] = useState<AppRoute>(() => resolveRoute(window.location.pathname));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Sync component route when user uses browser back/forward buttons.
   useEffect(() => {
     const handlePopState = () => {
       setRoute(resolveRoute(window.location.pathname));
@@ -133,21 +133,29 @@ export default function App() {
     };
   }, []);
 
-  /**
-   * Intercepts internal link clicks for instant History API routing without full reloads,
-   * closes the mobile menu, and smoothly scrolls back to the top on every route change.
-   */
+  const navigateToPath = useCallback(
+    (target: AppRoute) => {
+      setMobileMenuOpen(false);
+      if (target === route) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      window.history.pushState({}, '', target);
+      setRoute(target);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [route],
+  );
+
   const navigate = (target: AppRoute) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
+    navigateToPath(target);
+  };
+
+  const handleLogout = () => {
+    logout();
     setMobileMenuOpen(false);
-    if (target === route) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    window.history.pushState({}, '', target);
-    setRoute(target);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const navLinks: { label: string; href: AppRoute }[] = [
@@ -163,7 +171,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen w-full overflow-x-clip bg-canvas text-ink flex flex-col">
-      {/* Full-width sticky dark top bar with hamburger menu on mobile and animated nav on desktop */}
       <header className="sticky top-0 z-30 w-full bg-header/90 backdrop-blur-md border-b border-line shrink-0">
         <div className="w-full px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
           <a
@@ -174,7 +181,6 @@ export default function App() {
             Krikbuzz Live
           </a>
 
-          {/* Desktop navigation (hidden on mobile) */}
           <nav
             aria-label="Primary"
             className="hidden md:flex items-center gap-7 text-sm font-medium"
@@ -197,16 +203,43 @@ export default function App() {
             })}
           </nav>
 
-          {/* Desktop right-side action (hidden on mobile) */}
-          <a
-            href={route === '/' ? '/api-tester' : '/'}
-            onClick={navigate(route === '/' ? '/api-tester' : '/')}
-            className="hidden md:inline-flex items-center px-3.5 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink bg-surface-raised hover:bg-line-strong border border-line rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            {route === '/' ? 'Open API Tester' : 'Back to Match'}
-          </a>
+          {/* Desktop right-side auth controls */}
+          <div className="hidden md:flex items-center gap-2.5 shrink-0">
+            {user ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-ink-secondary bg-surface border border-line rounded-lg max-w-[180px]">
+                  <User className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                  <span className="truncate">{user.name}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink bg-surface-raised hover:bg-line-strong border border-line rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Logout</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <a
+                  href="/login"
+                  onClick={navigate('/login')}
+                  className="inline-flex items-center px-3 py-1.5 text-xs font-medium text-ink-secondary hover:text-ink bg-surface-raised hover:bg-line-strong border border-line rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  Log in
+                </a>
+                <a
+                  href="/signup"
+                  onClick={navigate('/signup')}
+                  className="inline-flex items-center px-3 py-1.5 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  Sign up
+                </a>
+              </>
+            )}
+          </div>
 
-          {/* Mobile hamburger button (44x44px touch target) */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen((prev) => !prev)}
@@ -223,7 +256,6 @@ export default function App() {
           </button>
         </div>
 
-        {/* Mobile slide-down navigation menu */}
         {mobileMenuOpen ? (
           <nav
             id="mobile-nav-menu"
@@ -250,17 +282,60 @@ export default function App() {
                   </li>
                 );
               })}
+
+              <li className="mt-1 pt-2 border-t border-line">
+                {user ? (
+                  <div className="flex items-center justify-between gap-3 px-3 py-1.5">
+                    <span className="inline-flex items-center gap-2 text-sm font-medium text-ink min-w-0">
+                      <User className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
+                      <span className="truncate">{user.name}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="min-h-[40px] px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink bg-surface-raised border border-line cursor-pointer shrink-0"
+                    >
+                      <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Logout</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 py-1">
+                    <a
+                      href="/login"
+                      onClick={navigate('/login')}
+                      className="min-h-[44px] px-3 rounded-lg flex items-center justify-center text-sm font-medium text-ink bg-surface-raised border border-line"
+                    >
+                      Log in
+                    </a>
+                    <a
+                      href="/signup"
+                      onClick={navigate('/signup')}
+                      className="min-h-[44px] px-3 rounded-lg flex items-center justify-center text-sm font-medium text-white bg-accent-strong"
+                    >
+                      Sign up
+                    </a>
+                  </div>
+                )}
+              </li>
             </ul>
           </nav>
         ) : null}
       </header>
 
-      {/* Keyed wrapper triggers the soft fade + upward slide animation on every route switch */}
       <div key={route} className="flex-1 min-w-0 flex flex-col animate-page-enter">
-        {renderRouteView(route)}
+        {renderRouteView(route, navigateToPath)}
       </div>
 
       <Footer onNavigate={navigate} />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppShell />
+    </AuthProvider>
   );
 }

@@ -35,32 +35,42 @@ const MAX_BACKOFF_MS = 10_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
 const CLIENT_PING_INTERVAL_MS = 5_000;
 
+function getBallSeq(ball: BallEvent): number {
+  return typeof ball.seq === 'number' ? ball.seq : ball.sequence;
+}
+
 /**
- * Prepends a newly arrived ball while preventing duplicates by `ball.id`.
+ * Inserts a newly arrived or replayed ball while preventing duplicates by `seq`,
+ * keeping the live feed strictly ordered newest-first.
  */
-function prependUniqueBall(existing: BallEvent[], incoming: BallEvent): BallEvent[] {
-  if (existing.some((ball) => ball.id === incoming.id)) {
+function insertUniqueBall(existing: BallEvent[], incoming: BallEvent): BallEvent[] {
+  const incomingSeq = getBallSeq(incoming);
+  if (existing.some((ball) => getBallSeq(ball) === incomingSeq || ball.id === incoming.id)) {
     return existing;
   }
-  return [incoming, ...existing].slice(0, MAX_FEED_BALLS);
+  const merged = [incoming, ...existing];
+  merged.sort((a, b) => getBallSeq(b) - getBallSeq(a));
+  return merged.slice(0, MAX_FEED_BALLS);
 }
 
 /**
  * Converts a chronological `last12Balls` array (oldest -> newest) into a
- * duplicate-free newest-first array for replacing local state on reconnect.
+ * duplicate-free newest-first array for replacing local state on initial snapshot.
  */
 function normalizeSnapshotBalls(snapshotBalls: BallEvent[]): BallEvent[] {
-  const seen = new Set<string>();
+  const seen = new Set<number>();
   const ordered: BallEvent[] = [];
 
   for (let i = snapshotBalls.length - 1; i >= 0; i -= 1) {
     const ball = snapshotBalls[i];
-    if (!seen.has(ball.id)) {
-      seen.add(ball.id);
+    const seq = getBallSeq(ball);
+    if (!seen.has(seq)) {
+      seen.add(seq);
       ordered.push(ball);
     }
   }
 
+  ordered.sort((a, b) => getBallSeq(b) - getBallSeq(a));
   return ordered.slice(0, MAX_FEED_BALLS);
 }
 
@@ -90,6 +100,10 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
   const noticeTimerRef = useRef<number | null>(null);
   const attemptRef = useRef(0);
   const lastMessageAtRef = useRef<number>(0);
+  // Tracks the highest integer `seq` received so reconnects request `?since=<lastSeq>`.
+  const lastSeqRef = useRef<number | null>(null);
+  // Dedupe set guarantees any ball whose `seq` was already displayed is ignored.
+  const seenSeqsRef = useRef<Set<number>>(new Set());
   const unmountedRef = useRef(false);
 
   const showTransientNotice = useCallback((message: string, durationMs = 7000) => {
@@ -217,7 +231,8 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
     setConnectionState('reconnecting');
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}`;
+    const sinceQuery = lastSeqRef.current !== null ? `&since=${lastSeqRef.current}` : '';
+    const wsUrl = `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}${sinceQuery}`;
 
     let ws: WebSocket;
     try {
@@ -277,20 +292,54 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
       }
 
       if (message.type === 'match:snapshot') {
-        // Server sends current state + last 12 balls on every connect/reconnect.
-        // Replace local state cleanly so the feed never contains duplicate balls.
+        // Initial connect (no `since`): seed state, last 12 balls, and `lastSeqRef`.
         const snapshot = message.data;
+        const normalized = normalizeSnapshotBalls(snapshot.last12Balls);
+        seenSeqsRef.current.clear();
+        let maxSeq = lastSeqRef.current ?? -1;
+        for (const ball of normalized) {
+          const seq = getBallSeq(ball);
+          seenSeqsRef.current.add(seq);
+          if (seq > maxSeq) maxSeq = seq;
+        }
+        if (maxSeq >= 0) {
+          lastSeqRef.current = maxSeq;
+        }
         setMatchState(snapshot);
-        setBalls(normalizeSnapshotBalls(snapshot.last12Balls));
+        setBalls(normalized);
         setLatestBallId(null);
+        return;
+      }
+
+      if (message.type === 'ball') {
+        const incomingSeq = typeof message.seq === 'number' ? message.seq : getBallSeq(message.ball);
+        // Ignore any ball whose sequence has already been displayed.
+        if (seenSeqsRef.current.has(incomingSeq)) {
+          return;
+        }
+        seenSeqsRef.current.add(incomingSeq);
+        if (lastSeqRef.current === null || incomingSeq > lastSeqRef.current) {
+          lastSeqRef.current = incomingSeq;
+        }
+        setMatchState(message.state);
+        setLatestBallId(message.ball.id);
+        setBalls((prev) => insertUniqueBall(prev, message.ball));
         return;
       }
 
       if (message.type === 'ball:new') {
         const { ball, state } = message.data;
+        const incomingSeq = getBallSeq(ball);
+        if (seenSeqsRef.current.has(incomingSeq)) {
+          return;
+        }
+        seenSeqsRef.current.add(incomingSeq);
+        if (lastSeqRef.current === null || incomingSeq > lastSeqRef.current) {
+          lastSeqRef.current = incomingSeq;
+        }
         setMatchState(state);
         setLatestBallId(ball.id);
-        setBalls((prev) => prependUniqueBall(prev, ball));
+        setBalls((prev) => insertUniqueBall(prev, ball));
         return;
       }
 
@@ -301,6 +350,7 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
       }
 
       if (message.type === 'match:reset') {
+        // Keep `lastSeqRef` monotonic across resets because the backend keeps `seq` increasing.
         const nextState = message.data.state;
         setMatchState(nextState);
         setBalls([]);

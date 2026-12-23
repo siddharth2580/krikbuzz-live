@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy, RefreshCw } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
 import { JsonViewer } from './JsonViewer.tsx';
 
 interface EndpointDef {
@@ -12,32 +13,44 @@ interface EndpointDef {
 const ENDPOINTS: EndpointDef[] = [
   {
     id: 'health',
-    label: 'GET /health',
-    path: '/health',
-    description: 'Server uptime, active matches, and simulator state.',
+    label: 'GET /api/health',
+    path: '/api/health',
+    description: 'Minimal liveness check returning { "status": "ok" }.',
+  },
+  {
+    id: 'health-details',
+    label: 'GET /api/health/details',
+    path: '/api/health/details',
+    description: 'Server uptime, active matches, WS clients, and simulator state.',
   },
   {
     id: 'matches',
-    label: 'GET /matches',
-    path: '/matches',
+    label: 'GET /api/matches',
+    path: '/api/matches',
     description: 'Summary list of all live matches including demo.',
   },
   {
     id: 'demo',
-    label: 'GET /matches/demo',
-    path: '/matches/demo',
+    label: 'GET /api/matches/demo',
+    path: '/api/matches/demo',
     description: 'Full live scorecard, batsmen, bowler, and last 12 balls.',
   },
   {
     id: 'balls',
-    label: 'GET /matches/demo/balls?limit=10',
-    path: '/matches/demo/balls?limit=10',
-    description: 'Ten most recent simulated deliveries (newest first).',
+    label: 'GET /api/matches/demo/balls',
+    path: '/api/matches/demo/balls',
+    description: 'Last 50 simulated deliveries (newest first).',
+  },
+  {
+    id: 'balls-since',
+    label: 'GET /api/matches/demo/balls?since=0',
+    path: '/api/matches/demo/balls?since=0',
+    description: 'All balls after seq 0 in oldest-first order (capped at 5000).',
   },
   {
     id: 'history',
-    label: 'GET /matches/demo/history?limit=20',
-    path: '/matches/demo/history?limit=20',
+    label: 'GET /api/matches/demo/history?limit=20',
+    path: '/api/matches/demo/history?limit=20',
     description: 'Older balls from the database (newest first, paginated).',
   },
 ];
@@ -107,10 +120,11 @@ function formatClockTime(iso: string): string {
 }
 
 /**
- * Debugging page kept at "/api-tester" so all REST endpoints can still be
+ * Debugging page kept at "/api-tester" so all `/api/*` REST endpoints can be
  * inspected manually alongside the main live match centre at "/".
  */
 export function ApiTesterPage() {
+  const { token, user } = useAuth();
   const [activeRequest, setActiveRequest] = useState<ActiveRequest | null>(null);
   const [response, setResponse] = useState<ApiResponseState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -118,8 +132,10 @@ export function ApiTesterPage() {
   const [autoRefreshDemo, setAutoRefreshDemo] = useState(false);
   const [copied, setCopied] = useState(false);
   const [demoSnapshot, setDemoSnapshot] = useState<DemoScoreSnapshot | null>(null);
-  const [displayName, setDisplayName] = useState('');
-  const [userIdInput, setUserIdInput] = useState('');
+
+  const [authName, setAuthName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
 
   const requestCounter = useRef(0);
   const copyTimeoutRef = useRef<number | null>(null);
@@ -136,6 +152,9 @@ export function ApiTesterPage() {
       const started = performance.now();
       try {
         const headers: Record<string, string> = { Accept: 'application/json' };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
         const init: RequestInit = { method, headers };
         if (method === 'POST' && body !== undefined) {
           headers['Content-Type'] = 'application/json';
@@ -166,7 +185,7 @@ export function ApiTesterPage() {
           body: parsedBody,
         });
 
-        if (method === 'GET' && path === '/matches/demo' && res.ok) {
+        if (method === 'GET' && path === '/api/matches/demo' && res.ok) {
           const snapshot = extractDemoSnapshot(parsedBody);
           if (snapshot) setDemoSnapshot(snapshot);
         }
@@ -179,7 +198,7 @@ export function ApiTesterPage() {
         }
       }
     },
-    [],
+    [token],
   );
 
   const fetchEndpoint = useCallback(
@@ -190,9 +209,9 @@ export function ApiTesterPage() {
   useEffect(() => {
     if (!autoRefreshDemo) return;
 
-    void fetchEndpoint('/matches/demo', true);
+    void fetchEndpoint('/api/matches/demo', true);
     const intervalId = window.setInterval(() => {
-      void fetchEndpoint('/matches/demo', true);
+      void fetchEndpoint('/api/matches/demo', true);
     }, 3000);
 
     return () => {
@@ -209,28 +228,36 @@ export function ApiTesterPage() {
   }, []);
 
   const handleEndpointClick = (path: string) => {
-    if (autoRefreshDemo && path !== '/matches/demo') {
+    if (autoRefreshDemo && path !== '/api/matches/demo') {
       setAutoRefreshDemo(false);
     }
     void fetchEndpoint(path, false);
   };
 
-  const handleCreateUserSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  const handleSignupTest = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (autoRefreshDemo) {
-      setAutoRefreshDemo(false);
-    }
-    void sendRequest('POST', '/users', { displayName }, false);
+    if (autoRefreshDemo) setAutoRefreshDemo(false);
+    void sendRequest(
+      'POST',
+      '/api/auth/signup',
+      { email: authEmail.trim(), password: authPassword, name: authName.trim() },
+      false,
+    );
   };
 
-  const handleGetUserSubmit = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const trimmedId = userIdInput.trim();
-    if (!trimmedId) return;
-    if (autoRefreshDemo) {
-      setAutoRefreshDemo(false);
-    }
-    void sendRequest('GET', `/users/${encodeURIComponent(trimmedId)}`, undefined, false);
+  const handleLoginTest = () => {
+    if (autoRefreshDemo) setAutoRefreshDemo(false);
+    void sendRequest(
+      'POST',
+      '/api/auth/login',
+      { email: authEmail.trim(), password: authPassword },
+      false,
+    );
+  };
+
+  const handleSimulate = (action: 'next' | 'reset') => {
+    if (autoRefreshDemo) setAutoRefreshDemo(false);
+    void sendRequest('POST', '/api/matches/demo/simulate', { action }, false);
   };
 
   const activePath = activeRequest?.path ?? null;
@@ -257,7 +284,8 @@ export function ApiTesterPage() {
           API Tester
         </h1>
         <p className="mt-1.5 text-sm sm:text-[15px] leading-relaxed text-ink-secondary break-words">
-          Call each Krikbuzz Live backend endpoint directly and inspect the live JSON response.
+          Call each Krikbuzz Live backend endpoint under <code className="font-mono">/api</code>{' '}
+          directly and inspect the live JSON response.
         </p>
       </div>
 
@@ -307,67 +335,92 @@ export function ApiTesterPage() {
             })}
           </div>
 
-          <div className="mt-6 pt-5 border-t border-line space-y-4">
+          {/* Auth test form */}
+          <div className="mt-6 pt-5 border-t border-line space-y-3">
             <div>
-              <h3 className="text-sm font-semibold text-ink">Users</h3>
+              <h3 className="text-sm font-semibold text-ink">Auth</h3>
               <p className="mt-0.5 text-xs text-ink-muted">
-                Test user creation and lookup endpoints.
+                Test <code className="font-mono">POST /api/auth/signup</code> and{' '}
+                <code className="font-mono">login</code>.
               </p>
             </div>
 
-            <form onSubmit={handleCreateUserSubmit} className="space-y-2">
-              <label
-                htmlFor="api-tester-display-name"
-                className="block font-mono text-xs font-medium text-ink-secondary"
-              >
-                POST /users
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="api-tester-display-name"
-                  type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="displayName"
-                  autoComplete="off"
-                  className="min-w-0 flex-1 min-h-[44px] sm:min-h-[38px] px-3 py-2 text-sm bg-surface-subtle border border-line rounded-lg text-ink placeholder:text-ink-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:border-accent"
-                />
+            <form onSubmit={handleSignupTest} className="space-y-2">
+              <input
+                type="text"
+                value={authName}
+                onChange={(e) => setAuthName(e.target.value)}
+                placeholder="name (signup)"
+                autoComplete="off"
+                aria-label="Name for signup"
+                className="w-full min-h-[40px] px-3 py-2 text-xs bg-surface-subtle border border-line rounded-lg text-ink placeholder:text-ink-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+              <input
+                type="email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="email"
+                autoComplete="off"
+                aria-label="Email"
+                className="w-full min-h-[40px] px-3 py-2 text-xs bg-surface-subtle border border-line rounded-lg text-ink placeholder:text-ink-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+              <input
+                type="password"
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                placeholder="password (min 8 chars)"
+                autoComplete="off"
+                aria-label="Password"
+                className="w-full min-h-[40px] px-3 py-2 text-xs bg-surface-subtle border border-line rounded-lg text-ink placeholder:text-ink-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="submit"
-                  disabled={isLoading || !displayName.trim()}
-                  className="min-h-[44px] sm:min-h-[38px] px-3.5 py-2 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+                  disabled={isLoading}
+                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover disabled:opacity-45 rounded-lg transition-colors cursor-pointer"
                 >
-                  Create user
+                  Signup
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLoginTest}
+                  disabled={isLoading}
+                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-ink bg-surface-raised hover:bg-line-strong border border-line-strong disabled:opacity-45 rounded-lg transition-colors cursor-pointer"
+                >
+                  Login
                 </button>
               </div>
             </form>
+          </div>
 
-            <form onSubmit={handleGetUserSubmit} className="space-y-2">
-              <label
-                htmlFor="api-tester-user-id"
-                className="block font-mono text-xs font-medium text-ink-secondary"
+          {/* Admin simulator controls (uses Bearer token from current session) */}
+          <div className="mt-6 pt-5 border-t border-line space-y-2.5">
+            <div>
+              <h3 className="text-sm font-semibold text-ink">Simulate (Admin)</h3>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                {user
+                  ? `Signed in as ${user.name} (${user.role}).`
+                  : 'Log in as admin to run simulate actions.'}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => handleSimulate('next')}
+                className="min-h-[40px] px-3 py-2 text-xs font-medium text-ink bg-surface-raised hover:bg-line-strong border border-line-strong disabled:opacity-45 rounded-lg transition-colors cursor-pointer"
               >
-                GET /users/:id
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="api-tester-user-id"
-                  type="text"
-                  value={userIdInput}
-                  onChange={(e) => setUserIdInput(e.target.value)}
-                  placeholder="Paste user id"
-                  autoComplete="off"
-                  className="min-w-0 flex-1 min-h-[44px] sm:min-h-[38px] px-3 py-2 text-sm font-mono bg-surface-subtle border border-line rounded-lg text-ink placeholder:text-ink-muted placeholder:font-sans focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:border-accent"
-                />
-                <button
-                  type="submit"
-                  disabled={isLoading || !userIdInput.trim()}
-                  className="min-h-[44px] sm:min-h-[38px] px-3.5 py-2 text-xs font-medium text-ink bg-surface-raised hover:bg-line-strong border border-line-strong disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
-                >
-                  Get user
-                </button>
-              </div>
-            </form>
+                Next ball
+              </button>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => handleSimulate('reset')}
+                className="min-h-[40px] px-3 py-2 text-xs font-medium text-ink bg-surface-raised hover:bg-line-strong border border-line-strong disabled:opacity-45 rounded-lg transition-colors cursor-pointer"
+              >
+                Reset match
+              </button>
+            </div>
           </div>
 
           <div className="mt-6 pt-5 border-t border-line">
@@ -377,7 +430,7 @@ export function ApiTesterPage() {
                   Auto-refresh demo
                 </span>
                 <span className="block text-xs text-ink-muted mt-0.5 tabular-nums">
-                  Polls /matches/demo every 3s
+                  Polls /api/matches/demo every 3s
                 </span>
               </div>
 
@@ -490,7 +543,12 @@ export function ApiTesterPage() {
                   <button
                     type="button"
                     onClick={() =>
-                      void sendRequest(activeRequest.method, activeRequest.path, activeRequest.body, false)
+                      void sendRequest(
+                        activeRequest.method,
+                        activeRequest.path,
+                        activeRequest.body,
+                        false,
+                      )
                     }
                     className="mt-4 min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover rounded-lg transition-all duration-150 active:scale-[0.98] cursor-pointer"
                   >
@@ -516,10 +574,10 @@ export function ApiTesterPage() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => handleEndpointClick('/matches/demo')}
+                  onClick={() => handleEndpointClick('/api/matches/demo')}
                   className="mt-5 min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-accent-strong hover:bg-accent-hover rounded-lg transition-all duration-150 active:scale-[0.98] whitespace-nowrap cursor-pointer"
                 >
-                  Call GET /matches/demo
+                  Call GET /api/matches/demo
                 </button>
               </div>
             )}

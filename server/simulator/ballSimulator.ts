@@ -269,12 +269,55 @@ class BallSimulator {
   }
 
   /**
+   * Advances the given match by one ball immediately (used by both the interval loop
+   * and the admin POST /api/matches/:id/simulate { action: "next" } endpoint).
+   */
+  public triggerNextBall(matchId: string = config.demoMatchId): {
+    ball: BallEvent;
+    state: ReturnType<typeof matchStore.getMatchState>;
+  } | null {
+    const result = this.stepMatch(matchId);
+    if (!result) return null;
+    return {
+      ball: result,
+      state: matchStore.getMatchState(matchId),
+    };
+  }
+
+  /**
+   * Immediately replaces a match with a fresh match #N+1 while keeping `ballSequence`
+   * strictly monotonic so SQLite replay and `since` cursors never collide.
+   */
+  public forceResetMatch(matchId: string = config.demoMatchId): ReturnType<typeof matchStore.getMatchState> {
+    const record = matchStore.getRecord(matchId);
+    if (!record) return null;
+
+    const nextMatchNumber = record.matchNumber + 1;
+    const nextTeamA: TeamInfo = nextMatchNumber % 2 === 1 ? INDIA : AUSTRALIA;
+    const nextTeamB: TeamInfo = nextMatchNumber % 2 === 1 ? AUSTRALIA : INDIA;
+    const freshMatch = createMatchRecord(
+      matchId,
+      nextTeamA,
+      nextTeamB,
+      DEMO_VENUE,
+      nextMatchNumber,
+      'Match reset by admin',
+      record.ballSequence,
+    );
+    return matchStore.resetMatch(freshMatch, 'Match reset by admin');
+  }
+
+  /**
    * Advances the demo match by exactly one delivery, automatically switching
    * innings or starting a fresh match when the current one ends.
    */
   private stepDemoMatch(): void {
-    const record = matchStore.getRecord(config.demoMatchId);
-    if (!record) return;
+    this.stepMatch(config.demoMatchId);
+  }
+
+  private stepMatch(matchId: string): BallEvent | null {
+    const record = matchStore.getRecord(matchId);
+    if (!record) return null;
 
     const outcome = rollDeliveryOutcome();
     const isLegalDelivery = outcome.extras !== 'wide' && outcome.extras !== 'no-ball';
@@ -331,6 +374,7 @@ class BallSimulator {
     record.ballSequence += 1;
     const ball: BallEvent = {
       id: `${record.id}-m${record.matchNumber}-b${record.ballSequence}`,
+      seq: record.ballSequence,
       sequence: record.ballSequence,
       matchId: record.id,
       innings: record.innings,
@@ -391,7 +435,7 @@ class BallSimulator {
         matchStore.resetMatch(freshMatch, result);
         console.log(`[simulator] Match ended (${result}). Auto-starting match #${nextMatchNumber}.`);
       }
-      return;
+      return ball;
     }
 
     if (isOverComplete) {
@@ -404,6 +448,8 @@ class BallSimulator {
     if (stateMutatedAfterBall) {
       matchStore.persistMatch(record);
     }
+
+    return ball;
   }
 }
 

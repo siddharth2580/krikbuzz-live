@@ -1,103 +1,129 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
+import type { PublicUser, UserRole } from '../types.ts';
 import { getDb } from './connection.ts';
 
-/** Raw row shape returned from the `users` table in SQLite. */
+/** Full internal row shape returned from SQLite (includes password_hash). */
 interface UserRow {
   id: string;
-  display_name: string;
+  email: string | null;
+  password_hash: string;
+  name: string;
+  role: UserRole;
   created_at: string;
 }
 
-/** Public user representation returned by repositories and REST routes. */
-export interface UserRecord {
-  id: string;
-  displayName: string;
+/** Internal user record used only by auth services (never serialized to HTTP responses). */
+export interface InternalUserRecord extends PublicUser {
+  passwordHash: string;
   createdAt: string;
 }
 
-function mapUserRow(row: UserRow): UserRecord {
+function mapRowToInternal(row: UserRow): InternalUserRecord {
   return {
     id: row.id,
-    displayName: row.display_name,
+    email: (row.email ?? '').toLowerCase(),
+    passwordHash: row.password_hash,
+    name: row.name,
+    role: row.role === 'admin' ? 'admin' : 'fan',
     createdAt: row.created_at,
   };
 }
 
 /**
+ * Strips `passwordHash` and timestamps so API responses never leak sensitive fields.
+ */
+export function toPublicUser(user: InternalUserRecord): PublicUser {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+  };
+}
+
+/**
  * Lazily compiled prepared statements for the `users` table.
- * Keeping statements prepared prevents SQL injection and avoids re-parsing SQL on every request.
+ * Re-prepares automatically if tests swap to a new SQLite database connection.
  */
 let cachedDb: Database.Database | null = null;
 let selectByIdStmt: Database.Statement<[string], UserRow> | null = null;
-let selectByNameStmt: Database.Statement<[string], UserRow> | null = null;
-let insertUserStmt: Database.Statement<[string, string, string]> | null = null;
+let selectByEmailStmt: Database.Statement<[string], UserRow> | null = null;
+let insertUserStmt: Database.Statement<[string, string, string, string, UserRole, string]> | null =
+  null;
+let promoteAdminStmt: Database.Statement<[string, string, string]> | null = null;
 
 function getStatements() {
   const db = getDb();
-  if (cachedDb !== db || !selectByIdStmt || !selectByNameStmt || !insertUserStmt) {
+  if (
+    cachedDb !== db ||
+    !selectByIdStmt ||
+    !selectByEmailStmt ||
+    !insertUserStmt ||
+    !promoteAdminStmt
+  ) {
     cachedDb = db;
     selectByIdStmt = db.prepare<[string], UserRow>(
-      'SELECT id, display_name, created_at FROM users WHERE id = ?',
+      'SELECT id, email, password_hash, name, role, created_at FROM users WHERE id = ?',
     );
-    selectByNameStmt = db.prepare<[string], UserRow>(
-      'SELECT id, display_name, created_at FROM users WHERE display_name = ? COLLATE NOCASE',
+    selectByEmailStmt = db.prepare<[string], UserRow>(
+      'SELECT id, email, password_hash, name, role, created_at FROM users WHERE email = ? COLLATE NOCASE',
     );
-    insertUserStmt = db.prepare<[string, string, string]>(
-      'INSERT INTO users (id, display_name, created_at) VALUES (?, ?, ?)',
+    insertUserStmt = db.prepare<[string, string, string, string, UserRole, string]>(
+      'INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    promoteAdminStmt = db.prepare<[string, string, string]>(
+      "UPDATE users SET role = 'admin', password_hash = ? WHERE email = ? COLLATE NOCASE AND role != 'admin' OR (email = ? COLLATE NOCASE AND role = 'admin')",
     );
   }
-  return { selectByIdStmt, selectByNameStmt, insertUserStmt };
+  return { selectByIdStmt, selectByEmailStmt, insertUserStmt, promoteAdminStmt };
 }
 
-/**
- * Looks up a single user by UUID. Returns null if not found.
- */
-export function findUserById(id: string): UserRecord | null {
+export function findUserById(id: string): InternalUserRecord | null {
   const { selectByIdStmt } = getStatements();
   const row = selectByIdStmt.get(id);
-  return row ? mapUserRow(row) : null;
+  return row ? mapRowToInternal(row) : null;
+}
+
+export function findUserByEmail(email: string): InternalUserRecord | null {
+  const normalized = email.trim().toLowerCase();
+  const { selectByEmailStmt } = getStatements();
+  const row = selectByEmailStmt.get(normalized);
+  return row ? mapRowToInternal(row) : null;
 }
 
 /**
- * Looks up a user by display name (case-insensitive because the column uses COLLATE NOCASE).
+ * Inserts a new user with a lowercase email and pre-hashed password.
+ * Signup routes always pass `role = 'fan'`. Only the startup seeder passes `'admin'`.
  */
-export function findUserByDisplayName(displayName: string): UserRecord | null {
-  const { selectByNameStmt } = getStatements();
-  const row = selectByNameStmt.get(displayName);
-  return row ? mapUserRow(row) : null;
-}
-
-/**
- * Creates a new user or returns the existing one when the display name already exists.
- * Returns `{ user, created }` so the API route can send 201 (new) or 200 (existing).
- */
-export function createOrGetUser(displayName: string): { user: UserRecord; created: boolean } {
-  const { selectByNameStmt, insertUserStmt } = getStatements();
-
-  const existing = selectByNameStmt.get(displayName);
-  if (existing) {
-    return { user: mapUserRow(existing), created: false };
-  }
-
+export function createUser(input: {
+  email: string;
+  passwordHash: string;
+  name: string;
+  role: UserRole;
+}): InternalUserRecord {
+  const { insertUserStmt } = getStatements();
   const id = crypto.randomUUID();
+  const email = input.email.trim().toLowerCase();
+  const name = input.name.trim();
   const createdAt = new Date().toISOString();
 
-  try {
-    insertUserStmt.run(id, displayName, createdAt);
-    return {
-      user: { id, displayName, createdAt },
-      created: true,
-    };
-  } catch (err) {
-    // Handle a simultaneous signup with the same display name gracefully.
-    const sqliteErr = err as { code?: string };
-    if (sqliteErr?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-      const winner = selectByNameStmt.get(displayName);
-      if (winner) {
-        return { user: mapUserRow(winner), created: false };
-      }
-    }
-    throw err;
-  }
+  insertUserStmt.run(id, email, input.passwordHash, name, input.role, createdAt);
+  return {
+    id,
+    email,
+    passwordHash: input.passwordHash,
+    name,
+    role: input.role,
+    createdAt,
+  };
+}
+
+/**
+ * Ensures the seeded admin email has role `'admin'` and the configured password hash.
+ */
+export function ensureAdminRoleAndPassword(email: string, passwordHash: string): void {
+  const normalized = email.trim().toLowerCase();
+  const { promoteAdminStmt } = getStatements();
+  promoteAdminStmt.run(passwordHash, normalized, normalized);
 }

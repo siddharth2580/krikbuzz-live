@@ -1,31 +1,105 @@
 import { getDb } from './connection.ts';
 
+interface TableColumnInfo {
+  name: string;
+}
+
+/**
+ * Checks whether the `users` table needs to be migrated from Step 3's passwordless schema
+ * (`id, display_name, created_at`) to Step 4A's auth schema
+ * (`id, email, password_hash, name, role, created_at`).
+ */
+function migrateUsersTableIfNeeded(): void {
+  const db = getDb();
+  const columns = db.prepare<[], TableColumnInfo>('PRAGMA table_info(users)').all();
+  const columnNames = new Set(columns.map((c) => c.name));
+
+  // Case 1: Fresh database — create users directly with the Step 4A schema.
+  if (columnNames.size === 0) {
+    db.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'fan' CHECK (role IN ('fan', 'admin')),
+        created_at TEXT NOT NULL
+      );
+    `);
+    return;
+  }
+
+  // Case 2: Already migrated to Step 4A — ensure unique index exists and stop.
+  if (
+    columnNames.has('email') &&
+    columnNames.has('password_hash') &&
+    columnNames.has('name') &&
+    columnNames.has('role')
+  ) {
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
+      ON users(email COLLATE NOCASE)
+      WHERE email IS NOT NULL;
+    `);
+    return;
+  }
+
+  // Case 3: Upgrade from Step 3 schema (`display_name`) cleanly while preserving IDs.
+  // SQLite requires foreign_keys OFF during a table rebuild so child FKs remain valid.
+  console.log('[db] Migrating users table from Step 3 schema to Step 4A auth schema...');
+  db.pragma('foreign_keys = OFF');
+  try {
+    const rebuildUsers = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE users_new (
+          id TEXT PRIMARY KEY,
+          email TEXT UNIQUE COLLATE NOCASE,
+          password_hash TEXT NOT NULL,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'fan' CHECK (role IN ('fan', 'admin')),
+          created_at TEXT NOT NULL
+        );
+      `);
+
+      const sourceNameExpr = columnNames.has('name')
+        ? 'name'
+        : columnNames.has('display_name')
+          ? 'display_name'
+          : "'User'";
+
+      db.exec(`
+        INSERT INTO users_new (id, email, password_hash, name, role, created_at)
+        SELECT id, NULL, '', ${sourceNameExpr}, 'fan', created_at
+        FROM users;
+      `);
+
+      db.exec('DROP TABLE users;');
+      db.exec('ALTER TABLE users_new RENAME TO users;');
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
+        ON users(email COLLATE NOCASE)
+        WHERE email IS NOT NULL;
+      `);
+    });
+    rebuildUsers();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+}
+
 /**
  * Runs idempotent schema migrations automatically on server startup.
- * Every statement uses CREATE TABLE/INDEX IF NOT EXISTS, so running this on
- * an existing database is safe and never wipes stored data.
- *
- * Tables created:
- * - users: Lightweight player identities (no passwords in this step).
- * - matches: Match metadata plus a state_json snapshot for seamless restart recovery.
- * - balls: Full immutable ball-by-ball history for persistence & pagination.
- * - predictions: Reserved for a later step (created now so schema is ready).
- * - chat_messages: Reserved for a later step (created now so schema is ready).
+ * Every statement uses IF NOT EXISTS or inspects existing columns so re-running
+ * on an already-migrated database never wipes stored data.
  */
 export function runMigrations(): void {
   const db = getDb();
 
-  const migrate = db.transaction(() => {
-    // 1. Users table — display_name is unique case-insensitively (COLLATE NOCASE).
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        display_name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-        created_at TEXT NOT NULL
-      );
-    `);
+  // 1. Ensure users table matches the Step 4A auth schema.
+  migrateUsersTableIfNeeded();
 
-    // 2. Matches table — stores required summary columns plus serialized live state
+  const migrate = db.transaction(() => {
+    // 2. Matches table — stores summary columns plus serialized live state
     //    so striker, non-striker, bowler figures, and target survive server restarts.
     db.exec(`
       CREATE TABLE IF NOT EXISTS matches (
@@ -95,7 +169,7 @@ export function runMigrations(): void {
       );
     `);
 
-    // Indexes for fast paginated ball history and per-user prediction lookups.
+    // Indexes for fast replay/pagination and per-user prediction lookups.
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_balls_match_sequence
       ON balls(match_id, sequence);
