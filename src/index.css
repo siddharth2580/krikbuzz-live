@@ -9,22 +9,26 @@
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Core dark surfaces (deep navy / near-black) */
-  --color-canvas: #070b14;
-  --color-header: #0b1120;
-  --color-surface: #0f172a;
-  --color-surface-subtle: #131d33;
-  --color-surface-raised: #1a2640;
-  --color-code-surface: #090e1a;
+  /* Core neutral pure-black surfaces (no blue/slate tint) */
+  --color-canvas: #000000;
+  --color-header: #000000;
+  --color-surface: #0a0a0a;
+  --color-surface-subtle: #141414;
+  --color-surface-raised: #1a1a1a;
+  --color-code-surface: #0a0a0a;
 
-  /* Hairline borders */
-  --color-line: #1e293b;
-  --color-line-strong: #334155;
+  /* Hairline neutral borders */
+  --color-line: #1f1f1f;
+  --color-line-strong: #262626;
 
-  /* Typography */
-  --color-ink: #f1f5f9;
-  --color-ink-secondary: #cbd5e1;
-  --color-ink-muted: #94a3b8;
+  /* Neutral scrollbar tokens */
+  --color-scroll-thumb: #333333;
+  --color-scroll-thumb-hover: #525252;
+
+  /* Neutral typography */
+  --color-ink: #fafafa;
+  --color-ink-secondary: #d4d4d4;
+  --color-ink-muted: #a3a3a3;
 
   /* Brand / primary accent (cricket-pitch emerald) */
   --color-accent: #10b981;
@@ -40,11 +44,11 @@
   --color-status-reconnect-strong: #fdba74;
 
   /* Offline / reconnecting banner */
-  --color-warn-bg: #2a1708;
+  --color-warn-bg: #1c1208;
   --color-warn-border: #9a3412;
   --color-warn-text: #fdba74;
 
-  /* Ball outcome chips (tuned for crisp visibility on dark surfaces) */
+  /* Ball outcome chips (tuned for crisp visibility on pure black) */
   --color-chip-four: #2563eb;
   --color-chip-four-border: #60a5fa;
   --color-chip-six: #16a34a;
@@ -53,15 +57,15 @@
   --color-chip-wicket-border: #fb7185;
   --color-chip-extra: #ea580c;
   --color-chip-extra-border: #fb923c;
-  --color-chip-bye-bg: #451a03;
+  --color-chip-bye-bg: #291803;
   --color-chip-bye-text: #fcd34d;
   --color-chip-bye-border: #b45309;
-  --color-chip-dot-bg: #334155;
-  --color-chip-dot-text: #e2e8f0;
-  --color-chip-dot-border: #64748b;
-  --color-chip-run-bg: #1e293b;
-  --color-chip-run-text: #f1f5f9;
-  --color-chip-run-border: #334155;
+  --color-chip-dot-bg: #262626;
+  --color-chip-dot-text: #e5e5e5;
+  --color-chip-dot-border: #525252;
+  --color-chip-run-bg: #141414;
+  --color-chip-run-text: #fafafa;
+  --color-chip-run-border: #262626;
 }
 
 @layer base {
@@ -71,14 +75,14 @@
     color: var(--color-ink);
     color-scheme: dark;
     scroll-behavior: smooth;
-    overflow-x: hidden;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
   }
 
   body {
     margin: 0;
     min-height: 100vh;
-    overflow-x: hidden;
+    overflow-x: clip;
     background-color: var(--color-canvas);
     color: var(--color-ink);
   }
@@ -234,10 +238,10 @@
   }
 }
 
-/* Thin, dark-themed scrollbar for internal desktop feed scrolling */
+/* Thin, neutral pure-black scrollbar for internal desktop feed scrolling */
 .scrollbar-dark {
   scrollbar-width: thin;
-  scrollbar-color: var(--color-line-strong) var(--color-surface);
+  scrollbar-color: var(--color-scroll-thumb) var(--color-surface);
 }
 
 .scrollbar-dark::-webkit-scrollbar {
@@ -250,10 +254,10 @@
 }
 
 .scrollbar-dark::-webkit-scrollbar-thumb {
-  background-color: var(--color-line-strong);
+  background-color: var(--color-scroll-thumb);
   border-radius: 9999px;
 }
 
 .scrollbar-dark::-webkit-scrollbar-thumb:hover {
-  background-color: var(--color-ink-muted);
+  background-color: var(--color-scroll-thumb-hover);
 }

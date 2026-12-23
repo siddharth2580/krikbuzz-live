@@ -156,10 +156,10 @@ export function InfoPageLayout({
       </div>
 
       {/* Desktop two-column split: ~25% sticky sidebar + ~75% full-column content card */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_3fr] gap-6 lg:gap-8 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_3fr] gap-6 lg:gap-8 lg:items-start">
         {/* Left column (~25%): sticky "On this page" table of contents */}
-        <aside className="hidden lg:block lg:sticky lg:top-24 min-w-0">
-          <div className="bg-surface border border-line rounded-2xl p-5">
+        <aside className="hidden lg:block lg:sticky lg:top-24 lg:self-start lg:h-fit min-w-0">
+          <div className="h-fit bg-surface border border-line rounded-2xl p-5">
             <h2 className="text-xs font-bold uppercase tracking-wider text-ink-muted px-2.5">
               On this page
             </h2>

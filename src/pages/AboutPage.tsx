@@ -8,85 +8,106 @@ import {
 const ABOUT_SECTIONS: InfoSection[] = [
   {
     id: 'what-is-krikbuzz-live',
-    title: 'What Krikbuzz Live Is',
+    title: 'What is Krikbuzz Live',
     content: (
       <>
         <p>
-          Krikbuzz Live is a real-time cricket match centre designed to bring the pace and energy
-          of a live T20 broadcast into a fast, mobile-first web experience. Built by Siddharth
-          Productions, it combines instant ball-by-ball updates, community participation, and
-          intelligent commentary in one clean interface.
+          Krikbuzz Live is a demo and educational real-time cricket match centre built by{' '}
+          <strong className="text-ink font-medium">Siddharth Productions</strong>. It streams an
+          always-live simulated match with id <code className="font-mono text-ink">demo</code>,
+          generating one ball every 3 seconds in a continuous loop.
         </p>
         <p>
-          Rather than refreshing a static scoreboard, fans stay connected to a persistent live
-          stream where every delivery, boundary, wicket, and innings shift appears automatically
-          the moment it happens.
+          There is no real match data, no real money, and no betting involved. Everything is built
+          to demonstrate real-time web updates, authentication, persistence, and AI-assisted match
+          features in one place.
         </p>
       </>
     ),
   },
   {
     id: 'key-features',
-    title: 'Key Features',
+    title: 'Key features',
     content: (
       <ul className="list-disc pl-5 space-y-2">
         <li>
-          <strong className="text-ink font-medium">Real-time ball-by-ball via WebSocket:</strong>{' '}
-          Instant push updates with automatic reconnect, client-side heartbeat detection, and
-          color-coded delivery chips.
+          <strong className="text-ink font-medium">Public match centre (no login):</strong> Live
+          scoreboard, ball-by-ball commentary feed, and leaderboard are open to everyone.
         </li>
         <li>
-          <strong className="text-ink font-medium">Always-live demo match:</strong> A continuous
-          simulated T20 fixture that automatically moves between innings and restarts cleanly when
-          each match concludes.
+          <strong className="text-ink font-medium">Over predictions (login required):</strong>{' '}
+          Before each over, predict the runs bucket for the next over (0–5, 6–10, or 11+). Picks
+          lock when the over starts, one prediction per fan per over, and score 10 points for the
+          exact bucket or 3 points for the next bucket. Points are for fun only.
         </li>
         <li>
-          <strong className="text-ink font-medium">Predictions and leaderboard:</strong> Friendly,
-          points-based over and outcome predictions with a live community leaderboard for fun
-          competition.
+          <strong className="text-ink font-medium">Live chat (login required):</strong> Real-time
+          chat per match, limited to 5 messages per 10 seconds, with AI moderation that blocks
+          abusive messages (HTTP 422).
         </li>
         <li>
-          <strong className="text-ink font-medium">Live chat with AI moderation:</strong> Real-time
-          match-day conversation supported by automated moderation checks to keep discussions
-          respectful and readable.
+          <strong className="text-ink font-medium">Ask the Match &amp; AI commentary:</strong>{' '}
+          Google Gemini generates one-line commentary per ball from ball data, answers questions
+          strictly from stored match data, and produces innings summaries with 3 highlights.
         </li>
         <li>
-          <strong className="text-ink font-medium">AI commentary and Q&amp;A (Ask the Match):</strong>{' '}
-          Dynamic natural-language commentary lines and interactive match Q&amp;A grounded in the
-          current live scorecard and recent deliveries.
+          <strong className="text-ink font-medium">Admin simulate controls:</strong> Admin-only
+          actions to control the live match simulator.
         </li>
       </ul>
     ),
   },
   {
     id: 'how-it-works',
-    title: 'How It Works',
+    title: 'How it works',
     content: (
       <>
-        <p>
-          At the core of Krikbuzz Live is a server-authoritative pipeline designed for reliability
-          and low latency:
-        </p>
+        <p>Krikbuzz Live connects four core layers on the server:</p>
         <ul className="list-disc pl-5 space-y-2">
           <li>
-            <strong className="text-ink font-medium">Ball simulator:</strong> Generates realistic
-            T20 deliveries every few seconds—tracking strike rotation, over changes, extras,
-            wickets, run rate, and second-innings targets.
+            <strong className="text-ink font-medium">Simulator:</strong> Runs an always-live demo
+            match (<code className="font-mono text-ink">demo</code>), generating one simulated ball
+            every 3 seconds and looping continuously so there is always live action to follow.
           </li>
           <li>
-            <strong className="text-ink font-medium">WebSocket broadcast layer:</strong> Pushes
-            snapshots on connect and every new delivery event instantly to all subscribed clients
-            while cleaning up dropped connections with periodic heartbeats.
+            <strong className="text-ink font-medium">WebSocket and replay:</strong> Broadcasts each
+            new ball to connected fans via WebSocket fan-out. When a client reconnects, it sends its
+            last sequence number and receives every missed ball in order.
           </li>
           <li>
-            <strong className="text-ink font-medium">Database layer:</strong> Stores persistent
-            match history, player prediction picks, leaderboard standings, and chat messages so
-            fans can return to past moments across sessions.
+            <strong className="text-ink font-medium">Database:</strong> SQLite stores ball data,
+            user accounts (name, email, bcrypt-hashed password, role), predictions, and chat
+            messages.
           </li>
           <li>
-            <strong className="text-ink font-medium">Gemini AI integration:</strong> Powers live
-            commentary enrichment, automated chat safety checks, and context-aware answers for the
-            Ask the Match assistant.
+            <strong className="text-ink font-medium">AI (Google Gemini):</strong> Generates one-line
+            commentary only from ball data, moderates chat messages, answers &ldquo;Ask the
+            Match&rdquo; questions strictly from stored match data (refusing questions the data
+            cannot answer and never inventing numbers), and creates innings summaries with 3
+            highlights. AI text can be wrong or delayed and never blocks the live feed.
+          </li>
+        </ul>
+      </>
+    ),
+  },
+  {
+    id: 'roles',
+    title: 'Roles',
+    content: (
+      <>
+        <p>Access is enforced on the server using signed 7-day JWT bearer tokens:</p>
+        <ul className="list-disc pl-5 space-y-2">
+          <li>
+            <strong className="text-ink font-medium">Public (no login):</strong> View the live
+            scoreboard, ball-by-ball feed, and leaderboard.
+          </li>
+          <li>
+            <strong className="text-ink font-medium">Fan:</strong> Default role assigned on sign up
+            (name, email, password). Adds access to predictions, live chat, and Ask the Match.
+          </li>
+          <li>
+            <strong className="text-ink font-medium">Admin:</strong> Includes admin-only access to
+            the match simulate controls enforced server-side.
           </li>
         </ul>
       </>
@@ -94,14 +115,14 @@ const ABOUT_SECTIONS: InfoSection[] = [
   },
   {
     id: 'tech-stack',
-    title: 'Tech Stack',
+    title: 'Tech stack',
     content: (
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
         {[
-          { area: 'Backend & Real-time', items: 'Node.js, Express, WebSocket (ws), TypeScript' },
-          { area: 'Frontend & Styling', items: 'React, Vite, Tailwind CSS, Lucide Icons' },
-          { area: 'AI & Intelligence', items: 'Google Gemini API for commentary, moderation & Q&A' },
-          { area: 'Data & Persistence', items: 'Server-managed match state & cloud database storage' },
+          { area: 'Frontend', items: 'React, Vite, Tailwind' },
+          { area: 'Backend & Realtime', items: 'Node.js, Express, ws WebSocket' },
+          { area: 'Database & Auth', items: 'SQLite, JWT (7-day bearer token), bcrypt' },
+          { area: 'AI', items: 'Google Gemini' },
         ].map((item) => (
           <div
             key={item.area}
@@ -115,21 +136,32 @@ const ABOUT_SECTIONS: InfoSection[] = [
     ),
   },
   {
-    id: 'built-by',
-    title: 'Who Built It',
+    id: 'demo-disclaimer',
+    title: 'Demo disclaimer',
+    content: (
+      <p>
+        Krikbuzz Live is strictly a demo and educational project. All matches are simulated by a
+        ball simulator—there is no real match data, no real money, and no betting. Points and
+        leaderboard rankings are for fun only.
+      </p>
+    ),
+  },
+  {
+    id: 'about-the-builder',
+    title: 'About the builder',
     content: (
       <>
         <p>
-          Krikbuzz Live is designed and engineered by{' '}
+          Krikbuzz Live is built by{' '}
           <strong className="text-ink font-medium">Siddharth Productions</strong>. You can explore
-          more projects and source code on the{' '}
+          more work on the{' '}
           <a
             href={SOCIAL_LINKS.website}
             target="_blank"
             rel="noopener noreferrer"
             className="text-accent-text hover:text-ink underline underline-offset-2 transition-colors duration-150"
           >
-            official website
+            website
           </a>{' '}
           and{' '}
           <a
@@ -140,23 +172,10 @@ const ABOUT_SECTIONS: InfoSection[] = [
           >
             GitHub
           </a>
-          .
+          , or connect via any of the official social links below.
         </p>
         <SocialContactLinks />
       </>
-    ),
-  },
-  {
-    id: 'demo-note',
-    title: 'Demo & Educational Project Notice',
-    content: (
-      <p>
-        Krikbuzz Live is a demo and educational full-stack project. All scores, deliveries, team
-        performances, and match results shown in the demo match are computer-simulated and do{' '}
-        <strong className="text-ink font-medium">not</strong> represent real-world live cricket
-        fixtures or official match statistics. No real money, wagering, or official sports data
-        feeds are involved.
-      </p>
     ),
   },
 ];
@@ -165,7 +184,8 @@ export function AboutPage() {
   return (
     <InfoPageLayout
       title="About Krikbuzz Live"
-      intro="A modern, real-time cricket match centre combining WebSocket streaming, friendly predictions, moderated live chat, and AI-powered commentary."
+      intro="A demo and educational real-time cricket match centre by Siddharth Productions featuring a simulated live match, WebSocket replay, predictions, moderated chat, and Gemini AI."
+      lastUpdated="Last updated: December 2026"
       sections={ABOUT_SECTIONS}
     />
   );

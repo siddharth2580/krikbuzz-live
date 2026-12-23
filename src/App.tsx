@@ -9,6 +9,7 @@ import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { useMatchSocket } from './hooks/useMatchSocket.ts';
 import { AboutPage } from './pages/AboutPage.tsx';
 import { AuthPage } from './pages/AuthPage.tsx';
+import { FaqPage } from './pages/FaqPage.tsx';
 import { PrivacyPage } from './pages/PrivacyPage.tsx';
 import { TermsPage } from './pages/TermsPage.tsx';
 
@@ -90,6 +91,7 @@ function resolveRoute(pathname: string): AppRoute {
   const cleaned = pathname.replace(/\/+$/, '') || '/';
   if (cleaned === '/api-tester') return '/api-tester';
   if (cleaned === '/about') return '/about';
+  if (cleaned === '/faq') return '/faq';
   if (cleaned === '/terms') return '/terms';
   if (cleaned === '/privacy') return '/privacy';
   if (cleaned === '/login') return '/login';
@@ -103,6 +105,8 @@ function renderRouteView(route: AppRoute, navigateToPath: (target: AppRoute) => 
       return <ApiTesterPage />;
     case '/about':
       return <AboutPage />;
+    case '/faq':
+      return <FaqPage />;
     case '/terms':
       return <TermsPage />;
     case '/privacy':

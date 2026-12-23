@@ -3,7 +3,15 @@ import { Github, Globe, Instagram } from 'lucide-react';
 import { RedditBrandIcon, ThreadsBrandIcon, XBrandIcon } from './BrandIcons.tsx';
 import { RevealSection } from './RevealSection.tsx';
 
-export type AppRoute = '/' | '/api-tester' | '/about' | '/terms' | '/privacy' | '/login' | '/signup';
+export type AppRoute =
+  | '/'
+  | '/api-tester'
+  | '/about'
+  | '/faq'
+  | '/terms'
+  | '/privacy'
+  | '/login'
+  | '/signup';
 
 /**
  * Single config object for all external social and portfolio links.
@@ -28,6 +36,7 @@ interface ExploreItem {
 const EXPLORE_ITEMS: ExploreItem[] = [
   { label: 'Live Match', href: '/', enabled: true },
   { label: 'About', href: '/about', enabled: true },
+  { label: 'FAQ', href: '/faq', enabled: true },
   { label: 'Predictions', href: '#', enabled: false },
   { label: 'Leaderboard', href: '#', enabled: false },
   { label: 'Chat', href: '#', enabled: false },
@@ -35,8 +44,8 @@ const EXPLORE_ITEMS: ExploreItem[] = [
 ];
 
 const LEGAL_ITEMS: { label: string; href: AppRoute }[] = [
-  { label: 'Terms & Conditions', href: '/terms' },
-  { label: 'Privacy Policy', href: '/privacy' },
+  { label: 'Terms', href: '/terms' },
+  { label: 'Privacy', href: '/privacy' },
 ];
 
 export const CONNECT_ITEMS = [

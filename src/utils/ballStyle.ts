@@ -18,7 +18,7 @@ export interface BallChipMeta {
  * - Four (4)    -> blue
  * - Wide/NoBall -> orange
  * - Dot (0)     -> grey
- * - 1/2/3/Bye   -> clean neutral dark slate
+ * - 1/2/3/Bye   -> clean neutral dark gray
  */
 export function getBallChipMeta(ball: BallEvent): BallChipMeta {
   if (ball.isWicket) {
