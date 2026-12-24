@@ -4,28 +4,23 @@ import { createUser, ensureAdminRoleAndPassword, findUserByEmail } from './users
 
 /**
  * Idempotently seeds one admin account on server startup using ADMIN_EMAIL and
- * ADMIN_PASSWORD from environment variables. Never logs the plaintext password.
+ * ADMIN_PASSWORD from environment variables. Never logs the password or hash.
  *
- * If either env var is missing, seeding is skipped gracefully so dev environments
- * still boot without crashing.
+ * - If either env var is missing: skips and logs one line.
+ * - If no user exists with the normalized (trimmed, lowercase) email: creates it with role `'admin'`.
+ * - If a user already exists: updates its password hash from the current ADMIN_PASSWORD and sets role to `'admin'`.
  */
-export function seedAdminUser(): void {
-  const { adminEmail, adminPassword, bcryptSaltRounds } = config;
+export function seedAdminUser(): 'created' | 'updated' | 'skipped' {
+  const adminEmail = (process.env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD ?? '';
 
   if (!adminEmail || !adminPassword) {
-    console.log(
-      '[auth] Admin seeding skipped (set ADMIN_EMAIL and ADMIN_PASSWORD in .env to enable).',
-    );
-    return;
-  }
-
-  if (adminPassword.length < 8) {
-    console.warn('[auth] Admin seeding skipped: ADMIN_PASSWORD must be at least 8 characters.');
-    return;
+    console.log('[auth] Admin seeding skipped (ADMIN_EMAIL or ADMIN_PASSWORD not set).');
+    return 'skipped';
   }
 
   const existing = findUserByEmail(adminEmail);
-  const passwordHash = bcrypt.hashSync(adminPassword, bcryptSaltRounds);
+  const passwordHash = bcrypt.hashSync(adminPassword, config.bcryptSaltRounds);
 
   if (!existing) {
     createUser({
@@ -34,16 +29,11 @@ export function seedAdminUser(): void {
       name: 'Admin',
       role: 'admin',
     });
-    console.log(`[auth] Seeded admin account for ${adminEmail}.`);
-    return;
+    console.log(`[auth] Admin created for ${adminEmail}.`);
+    return 'created';
   }
 
-  // Only rewrite password/role when needed so restarts stay fast.
-  const passwordMatches = existing.passwordHash
-    ? bcrypt.compareSync(adminPassword, existing.passwordHash)
-    : false;
-  if (existing.role !== 'admin' || !passwordMatches) {
-    ensureAdminRoleAndPassword(adminEmail, passwordHash);
-    console.log(`[auth] Updated seeded admin credentials/role for ${adminEmail}.`);
-  }
+  ensureAdminRoleAndPassword(adminEmail, passwordHash);
+  console.log(`[auth] Admin updated for ${adminEmail}.`);
+  return 'updated';
 }

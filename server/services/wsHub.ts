@@ -298,18 +298,33 @@ class WsHub {
       return;
     }
 
-    const payload: WsServerMessage =
-      event.type === 'innings:change'
-        ? {
-            type: 'innings:change',
-            matchId: event.matchId,
-            data: { message: event.message, state: event.state },
-          }
-        : {
-            type: 'match:reset',
-            matchId: event.matchId,
-            data: { previousResult: event.previousResult, state: event.state },
-          };
+    let payload: WsServerMessage;
+    if (event.type === 'innings:change') {
+      payload = {
+        type: 'innings:change',
+        matchId: event.matchId,
+        data: { message: event.message, state: event.state },
+      };
+    } else if (event.type === 'match:reset') {
+      payload = {
+        type: 'match:reset',
+        matchId: event.matchId,
+        data: { previousResult: event.previousResult, state: event.state },
+      };
+    } else if (event.type === 'leaderboard:update') {
+      payload = {
+        type: 'leaderboard',
+        leaderboard: event.leaderboard,
+      };
+    } else {
+      payload = {
+        type: 'prediction_result',
+        userId: event.result.userId,
+        over: event.result.over,
+        points: event.result.points,
+        status: event.result.status,
+      };
+    }
 
     const serialized = JSON.stringify(payload);
     for (const client of this.wss.clients) {

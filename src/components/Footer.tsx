@@ -26,26 +26,34 @@ export const SOCIAL_LINKS = {
   reddit: 'https://www.reddit.com/user/siddharthsharma01/',
 } as const;
 
+export type ExploreHref =
+  | AppRoute
+  | '/#predict'
+  | '/#leaderboard'
+  | '/#chat'
+  | '/#ask'
+  | '#';
+
 interface ExploreItem {
   label: string;
-  href: AppRoute | '#';
+  href: ExploreHref;
   /** Toggle to `true` when the feature launches to make the link clickable. */
   enabled: boolean;
 }
 
-const EXPLORE_ITEMS: ExploreItem[] = [
+const MATCH_CENTRE_ITEMS: ExploreItem[] = [
   { label: 'Live Match', href: '/', enabled: true },
-  { label: 'About', href: '/about', enabled: true },
-  { label: 'FAQ', href: '/faq', enabled: true },
-  { label: 'Predictions', href: '#', enabled: false },
-  { label: 'Leaderboard', href: '#', enabled: false },
-  { label: 'Chat', href: '#', enabled: false },
-  { label: 'Ask the Match', href: '#', enabled: false },
+  { label: 'Predictions', href: '/#predict', enabled: true },
+  { label: 'Leaderboard', href: '/#leaderboard', enabled: true },
+  { label: 'Chat', href: '/#chat', enabled: false },
+  { label: 'Ask the Match', href: '/#ask', enabled: false },
 ];
 
-const LEGAL_ITEMS: { label: string; href: AppRoute }[] = [
-  { label: 'Terms', href: '/terms' },
-  { label: 'Privacy', href: '/privacy' },
+const ABOUT_LEGAL_ITEMS: { label: string; href: AppRoute }[] = [
+  { label: 'About', href: '/about' },
+  { label: 'FAQ', href: '/faq' },
+  { label: 'Terms & Conditions', href: '/terms' },
+  { label: 'Privacy Policy', href: '/privacy' },
 ];
 
 export const CONNECT_ITEMS = [
@@ -58,7 +66,7 @@ export const CONNECT_ITEMS = [
 ] as const;
 
 interface FooterProps {
-  onNavigate: (target: AppRoute) => (event: MouseEvent<HTMLAnchorElement>) => void;
+  onNavigate: (target: AppRoute | '/#predict' | '/#leaderboard') => (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
 /**
@@ -80,13 +88,16 @@ export function Footer({ onNavigate }: FooterProps) {
             </p>
           </div>
 
-          {/* Column 2: Explore links (upcoming items controlled by the `enabled` flag) */}
+          {/* Column 2: Match Centre links (upcoming items controlled by the `enabled` flag) */}
           <div className="min-w-0">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-ink">EXPLORE</h2>
+            <h2 className="text-xs font-bold uppercase tracking-wider text-ink">MATCH CENTRE</h2>
             <ul className="mt-2.5 sm:mt-3.5 space-y-0.5 sm:space-y-2.5 text-sm">
-              {EXPLORE_ITEMS.map((item) => (
+              {MATCH_CENTRE_ITEMS.map((item) => (
                 <li key={item.label}>
-                  {item.enabled && item.href !== '#' ? (
+                  {item.enabled &&
+                  item.href !== '#' &&
+                  item.href !== '/#chat' &&
+                  item.href !== '/#ask' ? (
                     <a
                       href={item.href}
                       onClick={onNavigate(item.href)}
@@ -107,11 +118,11 @@ export function Footer({ onNavigate }: FooterProps) {
             </ul>
           </div>
 
-          {/* Column 3: Legal links (client-side routed) */}
+          {/* Column 3: About & Legal links (client-side routed) */}
           <div className="min-w-0">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-ink">LEGAL</h2>
+            <h2 className="text-xs font-bold uppercase tracking-wider text-ink">ABOUT &amp; LEGAL</h2>
             <ul className="mt-2.5 sm:mt-3.5 space-y-0.5 sm:space-y-2.5 text-sm">
-              {LEGAL_ITEMS.map((item) => (
+              {ABOUT_LEGAL_ITEMS.map((item) => (
                 <li key={item.label}>
                   <a
                     href={item.href}

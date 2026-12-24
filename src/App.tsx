@@ -4,6 +4,8 @@ import { ApiTesterPage } from './components/ApiTesterPage.tsx';
 import { BallFeed } from './components/BallFeed.tsx';
 import { ConnectionStatus } from './components/ConnectionStatus.tsx';
 import { Footer, type AppRoute } from './components/Footer.tsx';
+import { LeaderboardCard } from './components/LeaderboardCard.tsx';
+import { PredictCard } from './components/PredictCard.tsx';
 import { Scoreboard } from './components/Scoreboard.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { useMatchSocket } from './hooks/useMatchSocket.ts';
@@ -20,12 +22,19 @@ const DEMO_MATCH_ID = 'demo';
  * Subscribes to /ws?matchId=demo via `useMatchSocket` so score, batsmen, bowler,
  * and ball-by-ball commentary update instantaneously without page refreshes.
  */
-function MatchCentrePage() {
+function MatchCentrePage({
+  onNavigateLogin,
+}: {
+  onNavigateLogin: (event: MouseEvent<HTMLAnchorElement>) => void;
+}) {
   const {
     matchState,
     balls,
     latestBallId,
     notice,
+    liveLeaderboard,
+    leaderboardVersion,
+    lastPredictionResult,
     connectionState,
     reconnectAttempt,
     errorMessage,
@@ -68,15 +77,28 @@ function MatchCentrePage() {
       ) : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-[2fr_3fr] gap-5 lg:gap-6 items-start">
-        <div className="min-w-0 lg:sticky lg:top-20">
+        <div className="min-w-0 flex flex-col gap-5 lg:sticky lg:top-20">
           <Scoreboard match={matchState} notice={notice} />
+          <PredictCard
+            matchId={DEMO_MATCH_ID}
+            match={matchState}
+            latestBall={balls[0] ?? null}
+            lastPredictionResult={lastPredictionResult}
+            onNavigateLogin={onNavigateLogin}
+          />
         </div>
 
-        <div className="min-w-0">
+        <div className="min-w-0 flex flex-col gap-5">
           <BallFeed
             balls={balls}
             latestBallId={latestBallId}
             isInitialLoading={!matchState && balls.length === 0}
+          />
+          <LeaderboardCard
+            matchId={DEMO_MATCH_ID}
+            matchNumber={matchState?.matchNumber ?? null}
+            liveLeaderboard={liveLeaderboard}
+            leaderboardVersion={leaderboardVersion}
           />
         </div>
       </div>
@@ -99,7 +121,11 @@ function resolveRoute(pathname: string): AppRoute {
   return '/';
 }
 
-function renderRouteView(route: AppRoute, navigateToPath: (target: AppRoute) => void) {
+function renderRouteView(
+  route: AppRoute,
+  navigateToPath: (target: AppRoute) => void,
+  onNavigateLogin: (event: MouseEvent<HTMLAnchorElement>) => void,
+) {
   switch (route) {
     case '/api-tester':
       return <ApiTesterPage />;
@@ -116,7 +142,7 @@ function renderRouteView(route: AppRoute, navigateToPath: (target: AppRoute) => 
     case '/signup':
       return <AuthPage initialMode="signup" onNavigatePath={navigateToPath} />;
     default:
-      return <MatchCentrePage />;
+      return <MatchCentrePage onNavigateLogin={onNavigateLogin} />;
   }
 }
 
@@ -151,11 +177,43 @@ function AppShell() {
     [route],
   );
 
-  const navigate = (target: AppRoute) => (event: MouseEvent<HTMLAnchorElement>) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    navigateToPath(target);
-  };
+  const scrollToHash = useCallback((hash: string) => {
+    const targetId = hash.replace(/^#/, '');
+    if (!targetId) return;
+    window.setTimeout(() => {
+      const el = document.getElementById(targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 60);
+  }, []);
+
+  // Scroll to anchor on initial page load if user opened /#predict or /#leaderboard directly.
+  useEffect(() => {
+    if (route === '/' && window.location.hash) {
+      scrollToHash(window.location.hash);
+    }
+  }, [route, scrollToHash]);
+
+  const navigate =
+    (target: AppRoute | '/#predict' | '/#leaderboard') =>
+    (event: MouseEvent<HTMLAnchorElement>) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      setMobileMenuOpen(false);
+
+      if (target.startsWith('/#')) {
+        const hash = target.slice(1);
+        window.history.pushState({}, '', target);
+        if (route !== '/') {
+          setRoute('/');
+        }
+        scrollToHash(hash);
+        return;
+      }
+
+      navigateToPath(target as AppRoute);
+    };
 
   const handleLogout = () => {
     logout();
@@ -328,7 +386,7 @@ function AppShell() {
       </header>
 
       <div key={route} className="flex-1 min-w-0 flex flex-col animate-page-enter">
-        {renderRouteView(route, navigateToPath)}
+        {renderRouteView(route, navigateToPath, navigate('/login'))}
       </div>
 
       <Footer onNavigate={navigate} />

@@ -11,6 +11,57 @@ export type MatchStatus = 'live' | 'innings_break' | 'completed';
 
 export type UserRole = 'fan' | 'admin';
 
+export type PredictionBucket = '0-5' | '6-10' | '11+';
+
+export type PredictionStatus = 'pending' | 'won' | 'near' | 'lost';
+
+export interface PredictionRecord {
+  id: string;
+  userId: string;
+  matchId: string;
+  matchNumber: number;
+  innings: 1 | 2;
+  /** Zero-based over index matching BallEvent.over (0 = Over 1). */
+  over: number;
+  bucket: PredictionBucket;
+  status: PredictionStatus;
+  points: number;
+  createdAt: string;
+}
+
+export interface MyPredictionsResponse {
+  matchId: string;
+  matchNumber: number;
+  innings: 1 | 2;
+  openOver: number | null;
+  state: 'open' | 'locked';
+  predictions: PredictionRecord[];
+}
+
+export interface ScoredPredictionEvent {
+  userId: string;
+  over: number;
+  points: number;
+  status: Exclude<PredictionStatus, 'pending'>;
+  receivedAt: number;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  name: string;
+  points: number;
+  predictionsCount: number;
+  correctCount: number;
+}
+
+export interface LeaderboardResponse {
+  matchId: string;
+  matchNumber: number;
+  scope: 'match' | 'all';
+  leaderboard: LeaderboardEntry[];
+}
+
 export interface PublicUser {
   id: string;
   email: string;
@@ -98,5 +149,13 @@ export type WsServerMessage =
   | { type: 'ball:new'; matchId: string; data: { ball: BallEvent; state: MatchState } }
   | { type: 'innings:change'; matchId: string; data: { message: string; state: MatchState } }
   | { type: 'match:reset'; matchId: string; data: { previousResult: string; state: MatchState } }
+  | { type: 'leaderboard'; leaderboard: LeaderboardEntry[] }
+  | {
+      type: 'prediction_result';
+      userId: string;
+      over: number;
+      points: number;
+      status: Exclude<PredictionStatus, 'pending'>;
+    }
   | { type: 'pong'; timestamp: string }
   | { type: 'error'; message: string };

@@ -6,8 +6,10 @@ import type {
   BatsmanState,
   BowlerState,
   InningsSummary,
+  LeaderboardEntry,
   MatchState,
   MatchSummary,
+  ScoredPredictionEvent,
   TeamInfo,
 } from '../types.ts';
 
@@ -52,7 +54,9 @@ export interface InternalMatchRecord {
 export type MatchEventListener =
   | { type: 'ball:new'; matchId: string; ball: BallEvent; state: MatchState }
   | { type: 'innings:change'; matchId: string; message: string; state: MatchState }
-  | { type: 'match:reset'; matchId: string; previousResult: string; state: MatchState };
+  | { type: 'match:reset'; matchId: string; previousResult: string; state: MatchState }
+  | { type: 'leaderboard:update'; matchId: string; leaderboard: LeaderboardEntry[] }
+  | { type: 'prediction:result'; matchId: string; result: ScoredPredictionEvent };
 
 type ListenerFn = (event: MatchEventListener) => void;
 
@@ -302,6 +306,20 @@ class MatchStore {
       state,
     });
     return state;
+  }
+
+  /**
+   * Broadcasts updated leaderboard standings to listeners subscribed to a match.
+   */
+  public emitLeaderboardUpdate(matchId: string, leaderboard: LeaderboardEntry[]): void {
+    this.emit({ type: 'leaderboard:update', matchId, leaderboard });
+  }
+
+  /**
+   * Broadcasts an individual scored prediction result to listeners subscribed to a match.
+   */
+  public emitPredictionResult(matchId: string, result: ScoredPredictionEvent): void {
+    this.emit({ type: 'prediction:result', matchId, result });
   }
 
   public getMatchCount(): number {

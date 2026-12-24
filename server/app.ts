@@ -3,6 +3,7 @@ import { config } from './config.ts';
 import { authRouter } from './routes/auth.ts';
 import { healthRouter } from './routes/health.ts';
 import { matchesRouter } from './routes/matches.ts';
+import { predictionsRouter } from './routes/predictions.ts';
 
 /**
  * Builds the Express application with all REST routes mounted strictly under `/api`.
@@ -53,6 +54,7 @@ export function createApiApp(): express.Express {
   app.use('/api', healthRouter);
   app.use('/api', authRouter);
   app.use('/api', matchesRouter);
+  app.use('/api', predictionsRouter);
 
   // Return clean JSON 404 for unknown API paths rather than falling through to HTML.
   app.use('/api', (_req, res) => {

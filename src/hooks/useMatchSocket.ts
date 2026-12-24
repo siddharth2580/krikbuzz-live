@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BallEvent, MatchState, WsServerMessage } from '../types.ts';
+import type {
+  BallEvent,
+  LeaderboardEntry,
+  MatchState,
+  ScoredPredictionEvent,
+  WsServerMessage,
+} from '../types.ts';
 
 /**
  * - "live": WebSocket is open AND data (ball, state, or pong) was received within the last 10s
@@ -16,6 +22,12 @@ export interface UseMatchSocketResult {
   latestBallId: string | null;
   /** Temporary notice shown when an innings changes or a new match auto-starts. */
   notice: string | null;
+  /** Latest live leaderboard pushed over WebSocket (null until first push). */
+  liveLeaderboard: LeaderboardEntry[] | null;
+  /** Increments every time a live leaderboard message arrives (triggers scope="all" refresh). */
+  leaderboardVersion: number;
+  /** Most recent scored prediction event pushed over WebSocket. */
+  lastPredictionResult: ScoredPredictionEvent | null;
   connectionState: ConnectionState;
   reconnectAttempt: number;
   errorMessage: string | null;
@@ -86,6 +98,9 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
   const [balls, setBalls] = useState<BallEvent[]>([]);
   const [latestBallId, setLatestBallId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [liveLeaderboard, setLiveLeaderboard] = useState<LeaderboardEntry[] | null>(null);
+  const [leaderboardVersion, setLeaderboardVersion] = useState(0);
+  const [lastPredictionResult, setLastPredictionResult] = useState<ScoredPredictionEvent | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>(() =>
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
   );
@@ -355,9 +370,28 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
         setMatchState(nextState);
         setBalls([]);
         setLatestBallId(null);
+        setLiveLeaderboard([]);
+        setLeaderboardVersion((v) => v + 1);
         showTransientNotice(
           `Match complete: ${message.data.previousResult}. Starting Match #${nextState.matchNumber}.`,
         );
+        return;
+      }
+
+      if (message.type === 'leaderboard') {
+        setLiveLeaderboard(message.leaderboard);
+        setLeaderboardVersion((v) => v + 1);
+        return;
+      }
+
+      if (message.type === 'prediction_result') {
+        setLastPredictionResult({
+          userId: message.userId,
+          over: message.over,
+          points: message.points,
+          status: message.status,
+          receivedAt: Date.now(),
+        });
         return;
       }
 
@@ -450,6 +484,9 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
     balls,
     latestBallId,
     notice,
+    liveLeaderboard,
+    leaderboardVersion,
+    lastPredictionResult,
     connectionState,
     reconnectAttempt,
     errorMessage,

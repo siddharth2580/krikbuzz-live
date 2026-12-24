@@ -2,6 +2,7 @@ import { config } from '../config.ts';
 import { AUSTRALIA, DEMO_VENUE, INDIA } from '../data/teams.ts';
 import { getLastBallsChronological, getMaxBallSequence } from '../db/ballsRepo.ts';
 import { loadMatchRecord } from '../db/matchesRepo.ts';
+import { getLeaderboard, scoreOverPredictionsTransaction } from '../db/predictionsRepo.ts';
 import {
   createBatsmanState,
   createMatchRecord,
@@ -9,9 +10,10 @@ import {
   matchStore,
   type InternalMatchRecord,
 } from '../services/matchStore.ts';
+import { calculateOverTotalRuns } from '../services/predictionService.ts';
 import type { BallEvent, ExtraType, TeamInfo, WicketType } from '../types.ts';
 
-interface DeliveryOutcome {
+export interface DeliveryOutcome {
   runs: number;
   extras: ExtraType;
   extraRuns: number;
@@ -271,12 +273,17 @@ class BallSimulator {
   /**
    * Advances the given match by one ball immediately (used by both the interval loop
    * and the admin POST /api/matches/:id/simulate { action: "next" } endpoint).
+   * An optional `outcomeOverride` lets automated tests verify extras and exact over scoring
+   * through the real simulator path without exposing any override over HTTP.
    */
-  public triggerNextBall(matchId: string = config.demoMatchId): {
+  public triggerNextBall(
+    matchId: string = config.demoMatchId,
+    outcomeOverride?: DeliveryOutcome,
+  ): {
     ball: BallEvent;
     state: ReturnType<typeof matchStore.getMatchState>;
   } | null {
-    const result = this.stepMatch(matchId);
+    const result = this.stepMatch(matchId, outcomeOverride);
     if (!result) return null;
     return {
       ball: result,
@@ -315,13 +322,15 @@ class BallSimulator {
     this.stepMatch(config.demoMatchId);
   }
 
-  private stepMatch(matchId: string): BallEvent | null {
+  private stepMatch(matchId: string, outcomeOverride?: DeliveryOutcome): BallEvent | null {
     const record = matchStore.getRecord(matchId);
     if (!record) return null;
 
-    const outcome = rollDeliveryOutcome();
+    const outcome = outcomeOverride ?? rollDeliveryOutcome();
     const isLegalDelivery = outcome.extras !== 'wide' && outcome.extras !== 'no-ball';
     const totalRuns = outcome.runs + outcome.extraRuns;
+    const completedMatchNumber = record.matchNumber;
+    const completedInnings = record.innings;
 
     // Determine over and ballInOver BEFORE mutating legalBalls.
     const over = Math.floor(record.legalBalls / config.ballsPerOver);
@@ -395,9 +404,45 @@ class BallSimulator {
       timestamp: new Date().toISOString(),
     };
 
+    // Live ball is persisted and broadcast FIRST so prediction scoring never delays the feed.
     matchStore.recordBall(record, ball);
 
-    // 6. Rotate strike on odd runs scored (off bat or byes).
+    // 6. Score predictions only once all 6 legal balls of the over are complete.
+    //    Extras (wides/no-balls) do NOT increment `legalBalls`, so they never end an over early,
+    //    while their `totalRuns` ARE summed into the over's total runs.
+    const isOverComplete = isLegalDelivery && record.legalBalls % config.ballsPerOver === 0;
+    if (isOverComplete) {
+      try {
+        const overTotalRuns = calculateOverTotalRuns(
+          record,
+          completedMatchNumber,
+          completedInnings,
+          over,
+        );
+        const scoredResults = scoreOverPredictionsTransaction(
+          record.id,
+          completedMatchNumber,
+          completedInnings,
+          over,
+          overTotalRuns,
+        );
+        if (scoredResults.length > 0) {
+          for (const result of scoredResults) {
+            matchStore.emitPredictionResult(record.id, result);
+          }
+          const leaderboard = getLeaderboard(record.id, completedMatchNumber, 'match');
+          matchStore.emitLeaderboardUpdate(record.id, leaderboard);
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(
+          `[simulator] Failed to score predictions for "${record.id}" over ${over}:`,
+          message,
+        );
+      }
+    }
+
+    // 7. Rotate strike on odd runs scored (off bat or byes).
     let stateMutatedAfterBall = false;
     const runsThatRotateStrike = outcome.runs + (outcome.extras === 'bye' ? outcome.extraRuns : 0);
     if (!outcome.isWicket && runsThatRotateStrike % 2 === 1) {
@@ -405,8 +450,7 @@ class BallSimulator {
       stateMutatedAfterBall = true;
     }
 
-    // 7. Rotate strike & change bowler at the end of every completed over.
-    const isOverComplete = isLegalDelivery && record.legalBalls % config.ballsPerOver === 0;
+    // 8. Rotate strike & change bowler at the end of every completed over.
     const maxLegalBalls = record.totalOvers * config.ballsPerOver;
     const isInningsFinished =
       record.wickets >= config.maxWickets ||

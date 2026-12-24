@@ -67,13 +67,13 @@ function getStatements() {
       'SELECT id, email, password_hash, name, role, created_at FROM users WHERE id = ?',
     );
     selectByEmailStmt = db.prepare<[string], UserRow>(
-      'SELECT id, email, password_hash, name, role, created_at FROM users WHERE email = ? COLLATE NOCASE',
+      'SELECT id, email, password_hash, name, role, created_at FROM users WHERE LOWER(TRIM(email)) = ?',
     );
     insertUserStmt = db.prepare<[string, string, string, string, UserRole, string]>(
       'INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     );
     promoteAdminStmt = db.prepare<[string, string, string]>(
-      "UPDATE users SET role = 'admin', password_hash = ? WHERE email = ? COLLATE NOCASE AND role != 'admin' OR (email = ? COLLATE NOCASE AND role = 'admin')",
+      "UPDATE users SET email = ?, role = 'admin', password_hash = ? WHERE LOWER(TRIM(email)) = ?",
     );
   }
   return { selectByIdStmt, selectByEmailStmt, insertUserStmt, promoteAdminStmt };
@@ -120,10 +120,10 @@ export function createUser(input: {
 }
 
 /**
- * Ensures the seeded admin email has role `'admin'` and the configured password hash.
+ * Ensures the seeded admin email is normalized, has role `'admin'`, and uses the current password hash.
  */
 export function ensureAdminRoleAndPassword(email: string, passwordHash: string): void {
   const normalized = email.trim().toLowerCase();
   const { promoteAdminStmt } = getStatements();
-  promoteAdminStmt.run(passwordHash, normalized, normalized);
+  promoteAdminStmt.run(normalized, passwordHash, normalized);
 }
