@@ -10,7 +10,7 @@ import { createUser, ensureAdminRoleAndPassword, findUserByEmail } from './users
  * - If no user exists with the normalized (trimmed, lowercase) email: creates it with role `'admin'`.
  * - If a user already exists: updates its password hash from the current ADMIN_PASSWORD and sets role to `'admin'`.
  */
-export function seedAdminUser(): 'created' | 'updated' | 'skipped' {
+export async function seedAdminUser(): Promise<'created' | 'updated' | 'skipped'> {
   const adminEmail = (process.env.ADMIN_EMAIL ?? '').trim().toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD ?? '';
 
@@ -19,11 +19,11 @@ export function seedAdminUser(): 'created' | 'updated' | 'skipped' {
     return 'skipped';
   }
 
-  const existing = findUserByEmail(adminEmail);
-  const passwordHash = bcrypt.hashSync(adminPassword, config.bcryptSaltRounds);
+  const existing = await findUserByEmail(adminEmail);
+  const passwordHash = await bcrypt.hash(adminPassword, config.bcryptSaltRounds);
 
   if (!existing) {
-    createUser({
+    await createUser({
       email: adminEmail,
       passwordHash,
       name: 'Admin',
@@ -33,7 +33,7 @@ export function seedAdminUser(): 'created' | 'updated' | 'skipped' {
     return 'created';
   }
 
-  ensureAdminRoleAndPassword(adminEmail, passwordHash);
+  await ensureAdminRoleAndPassword(adminEmail, passwordHash);
   console.log(`[auth] Admin updated for ${adminEmail}.`);
   return 'updated';
 }

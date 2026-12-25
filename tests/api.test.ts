@@ -1,35 +1,30 @@
-import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { setupPgTestSchema, type TestSchemaHandle } from './helpers/pgTestDb.ts';
 
 /**
  * Isolated integration tests for Step 4A API contract, auth, RBAC, `since` replay,
- * and WebSocket gap-free replay. Uses a temporary SQLite DB and ephemeral port (0)
- * so tests never touch the live `./data/krikbuzz.db` file or port 3000.
+ * and WebSocket gap-free replay. Uses an isolated PostgreSQL schema (TEST_DATABASE_URL)
+ * and ephemeral port (0) so tests never touch live tables or port 3000.
  */
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'krikbuzz-step4a-'));
-const tempDbPath = path.join(tempDir, 'test.db');
-
 const TEST_ADMIN_EMAIL = 'admin-test@krikbuzz.local';
 const TEST_ADMIN_PASSWORD = 'StrongAdminPassword123!';
 const TEST_FAN_EMAIL = 'fan-test@krikbuzz.local';
 const TEST_FAN_PASSWORD = 'StrongFanPassword123!';
 
-process.env.DATABASE_PATH = tempDbPath;
 process.env.JWT_SECRET = 'test-jwt-secret-key-at-least-32-bytes-long';
 process.env.ADMIN_EMAIL = TEST_ADMIN_EMAIL;
 process.env.ADMIN_PASSWORD = TEST_ADMIN_PASSWORD;
 process.env.DEMO_BALL_INTERVAL_MS = '60000'; // Keep background interval quiet during deterministic tests.
 
+let testSchema: TestSchemaHandle | null = null;
 let server: http.Server;
 let baseUrl: string;
 let wsBaseUrl: string;
 let app: ReturnType<typeof import('../server/app.ts')['createApiApp']>;
-let closeDbFn: () => void;
+let closeDbFn: (() => Promise<void>) | undefined;
 let stopSimFn: () => void;
 let closeWsFn: () => void;
 let fanToken = '';
@@ -86,6 +81,8 @@ function collectWsBallMessages(url: string, expectedCount: number, timeoutMs = 4
 }
 
 beforeAll(async () => {
+  testSchema = await setupPgTestSchema('step4a');
+
   const { createApiApp, attachFinalErrorHandlers } = await import('../server/app.ts');
   const { runMigrations } = await import('../server/db/migrations.ts');
   const { seedAdminUser } = await import('../server/db/seedAdmin.ts');
@@ -100,11 +97,11 @@ beforeAll(async () => {
   stopSimFn = () => ballSimulator.stop();
   closeWsFn = () => wsHub.close();
 
-  runMigrations();
-  seedAdminUser();
+  await runMigrations();
+  await seedAdminUser();
 
   // Seed the demo match without starting a fast background timer so ball sequences are deterministic.
-  matchStore.setMatch(createMatchRecord('demo', INDIA, AUSTRALIA, DEMO_VENUE, 1));
+  await matchStore.setMatch(createMatchRecord('demo', INDIA, AUSTRALIA, DEMO_VENUE, 1));
 
   app = createApiApp();
   attachFinalErrorHandlers(app);
@@ -129,8 +126,8 @@ afterAll(async () => {
   if (server) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-  closeDbFn?.();
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  await closeDbFn?.();
+  await testSchema?.cleanup();
 });
 
 describe('Krikbuzz Live Step 4A API & WebSocket contract', () => {

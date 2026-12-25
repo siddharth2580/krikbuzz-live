@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { isUniqueViolation } from '../db/connection.ts';
 import {
   createPrediction,
   getLeaderboard,
@@ -28,7 +29,7 @@ const VALID_MATCH_ID = /^[a-zA-Z0-9_-]{1,64}$/;
  * - Started or finished overs return 409 "Predictions are locked for this over".
  * - Duplicate prediction by the same fan for the same match/matchNumber/innings/over returns 409.
  */
-predictionsRouter.post('/matches/:id/predictions', requireAuth, (req, res) => {
+predictionsRouter.post('/matches/:id/predictions', requireAuth, async (req, res) => {
   const matchId = req.params.id;
   if (!VALID_MATCH_ID.test(matchId)) {
     res.status(400).json({ error: 'Invalid match ID format.' });
@@ -111,7 +112,7 @@ predictionsRouter.post('/matches/:id/predictions', requireAuth, (req, res) => {
   }
 
   try {
-    const prediction = createPrediction({
+    const prediction = await createPrediction({
       userId: req.user!.id,
       matchId: record.id,
       matchNumber: record.matchNumber,
@@ -121,12 +122,12 @@ predictionsRouter.post('/matches/:id/predictions', requireAuth, (req, res) => {
     });
     res.status(201).json(prediction);
   } catch (err) {
-    const sqliteErr = err as { code?: string; message?: string };
-    if (sqliteErr?.code === 'SQLITE_CONSTRAINT_UNIQUE' || sqliteErr?.message?.includes('UNIQUE constraint')) {
+    if (isUniqueViolation(err)) {
       res.status(409).json({ error: 'You have already predicted this over.' });
       return;
     }
-    console.error('[predictions] Failed to save prediction:', sqliteErr?.message ?? err);
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[predictions] Failed to save prediction:', message);
     res.status(500).json({ error: 'Failed to save prediction.' });
   }
 });
@@ -136,7 +137,7 @@ predictionsRouter.post('/matches/:id/predictions', requireAuth, (req, res) => {
  * Returns the logged-in user's predictions for the current match instance,
  * plus the currently open 0-based over and lock state.
  */
-predictionsRouter.get('/matches/:id/predictions/me', requireAuth, (req, res) => {
+predictionsRouter.get('/matches/:id/predictions/me', requireAuth, async (req, res) => {
   const matchId = req.params.id;
   if (!VALID_MATCH_ID.test(matchId)) {
     res.status(400).json({ error: 'Invalid match ID format.' });
@@ -149,17 +150,23 @@ predictionsRouter.get('/matches/:id/predictions/me', requireAuth, (req, res) => 
     return;
   }
 
-  const openInfo = getOpenOverInfo(record);
-  const predictions = getUserPredictions(req.user!.id, record.id, record.matchNumber);
+  try {
+    const openInfo = getOpenOverInfo(record);
+    const predictions = await getUserPredictions(req.user!.id, record.id, record.matchNumber);
 
-  res.json({
-    matchId: record.id,
-    matchNumber: openInfo.matchNumber,
-    innings: openInfo.innings,
-    openOver: openInfo.openOver,
-    state: openInfo.state,
-    predictions,
-  });
+    res.json({
+      matchId: record.id,
+      matchNumber: openInfo.matchNumber,
+      innings: openInfo.innings,
+      openOver: openInfo.openOver,
+      state: openInfo.state,
+      predictions,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[predictions] Failed to load predictions for "${matchId}":`, message);
+    res.status(500).json({ error: 'Failed to load predictions.' });
+  }
 });
 
 /**
@@ -169,7 +176,7 @@ predictionsRouter.get('/matches/:id/predictions/me', requireAuth, (req, res) => 
  * - `?scope=all`: cumulative points across all looping matches for this `matchId`.
  * - Never exposes user email addresses or password hashes.
  */
-predictionsRouter.get('/matches/:id/leaderboard', (req, res) => {
+predictionsRouter.get('/matches/:id/leaderboard', async (req, res) => {
   const matchId = req.params.id;
   if (!VALID_MATCH_ID.test(matchId)) {
     res.status(400).json({ error: 'Invalid match ID format.' });
@@ -186,7 +193,7 @@ predictionsRouter.get('/matches/:id/leaderboard', (req, res) => {
   const scope: 'match' | 'all' = scopeParam === 'all' ? 'all' : 'match';
 
   try {
-    const leaderboard = getLeaderboard(record.id, record.matchNumber, scope);
+    const leaderboard = await getLeaderboard(record.id, record.matchNumber, scope);
     res.json({
       matchId: record.id,
       matchNumber: record.matchNumber,

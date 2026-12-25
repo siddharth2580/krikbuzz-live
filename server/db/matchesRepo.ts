@@ -1,9 +1,9 @@
-import type Database from 'better-sqlite3';
 import type { InternalMatchRecord } from '../services/matchStore.ts';
-import type { BatsmanState, BowlerState, InningsSummary, MatchState, TeamInfo } from '../types.ts';
-import { getDb } from './connection.ts';
+import type { BowlerState, InningsSummary, MatchState, TeamInfo } from '../types.ts';
+import type { BatsmanState } from '../types.ts';
+import { query } from './connection.ts';
 
-/** Raw row shape returned from the `matches` table. */
+/** Raw row shape returned from the `matches` table in PostgreSQL. */
 interface MatchRow {
   id: string;
   match_number: number;
@@ -49,45 +49,7 @@ interface SerializedMatchState {
 }
 
 /**
- * Lazily compiled prepared statements for the `matches` table.
- */
-let cachedDb: Database.Database | null = null;
-let upsertMatchStmt: Database.Statement<
-  [string, number, string, string, number, string, string, string]
-> | null = null;
-let selectMatchByIdStmt: Database.Statement<[string], MatchRow> | null = null;
-let existsMatchByIdStmt: Database.Statement<[string], { id: string }> | null = null;
-
-function getStatements() {
-  const db = getDb();
-  if (cachedDb !== db || !upsertMatchStmt || !selectMatchByIdStmt || !existsMatchByIdStmt) {
-    cachedDb = db;
-    // Preserve the original created_at timestamp when updating an existing match row.
-    upsertMatchStmt = db.prepare<
-      [string, number, string, string, number, string, string, string]
-    >(`
-      INSERT INTO matches (id, match_number, title, status, innings, created_at, updated_at, state_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        match_number = excluded.match_number,
-        title = excluded.title,
-        status = excluded.status,
-        innings = excluded.innings,
-        updated_at = excluded.updated_at,
-        state_json = excluded.state_json
-    `);
-    selectMatchByIdStmt = db.prepare<[string], MatchRow>(
-      'SELECT id, match_number, title, status, innings, created_at, updated_at, state_json FROM matches WHERE id = ?',
-    );
-    existsMatchByIdStmt = db.prepare<[string], { id: string }>(
-      'SELECT id FROM matches WHERE id = ?',
-    );
-  }
-  return { upsertMatchStmt, selectMatchByIdStmt, existsMatchByIdStmt };
-}
-
-/**
- * Serializes the live match record into a plain JSON object safe for SQLite storage.
+ * Serializes the live match record into a plain JSON string safe for PostgreSQL storage.
  */
 function serializeMatchState(record: InternalMatchRecord): string {
   const payload: SerializedMatchState = {
@@ -149,39 +111,60 @@ function isValidSerializedState(value: unknown): value is SerializedMatchState {
 
 /**
  * Inserts or updates a match row along with its latest live state snapshot.
+ * Preserves the original `created_at` timestamp when updating an existing row.
  */
-export function upsertMatch(record: InternalMatchRecord): void {
-  const { upsertMatchStmt } = getStatements();
+export async function upsertMatch(record: InternalMatchRecord): Promise<void> {
   const stateJson = serializeMatchState(record);
   const timestamp = record.updatedAt || new Date().toISOString();
 
-  upsertMatchStmt.run(
-    record.id,
-    record.matchNumber,
-    record.title,
-    record.status,
-    record.innings,
-    timestamp,
-    timestamp,
-    stateJson,
+  await query(
+    `INSERT INTO matches (id, match_number, title, status, innings, created_at, updated_at, state_json)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (id) DO UPDATE SET
+       match_number = EXCLUDED.match_number,
+       title = EXCLUDED.title,
+       status = EXCLUDED.status,
+       innings = EXCLUDED.innings,
+       updated_at = EXCLUDED.updated_at,
+       state_json = EXCLUDED.state_json`,
+    [
+      record.id,
+      record.matchNumber,
+      record.title,
+      record.status,
+      record.innings,
+      timestamp,
+      timestamp,
+      stateJson,
+    ],
   );
 }
 
 /**
- * Checks whether a match ID exists in SQLite (used by the history endpoint).
+ * Checks whether a match ID exists in PostgreSQL (used by history/chat endpoints).
  */
-export function matchExists(matchId: string): boolean {
-  const { existsMatchByIdStmt } = getStatements();
-  return Boolean(existsMatchByIdStmt.get(matchId));
+export async function matchExists(matchId: string): Promise<boolean> {
+  const result = await query<{ id: string }>(
+    'SELECT id FROM matches WHERE id = $1',
+    [matchId],
+  );
+  return result.rowCount !== null && result.rowCount > 0;
 }
 
 /**
  * Loads the persisted match record (without `balls`) so the simulator can resume
- * seamlessly after a server restart. Returns null if no saved match exists or JSON is invalid.
+ * seamlessly after a server restart. Returns null if no saved match exists.
  */
-export function loadMatchRecord(matchId: string): Omit<InternalMatchRecord, 'balls'> | null {
-  const { selectMatchByIdStmt } = getStatements();
-  const row = selectMatchByIdStmt.get(matchId);
+export async function loadMatchRecord(
+  matchId: string,
+): Promise<Omit<InternalMatchRecord, 'balls'> | null> {
+  const result = await query<MatchRow>(
+    `SELECT id, match_number, title, status, innings, created_at, updated_at, state_json
+     FROM matches
+     WHERE id = $1`,
+    [matchId],
+  );
+  const row = result.rows[0];
   if (!row || !row.state_json) {
     return null;
   }

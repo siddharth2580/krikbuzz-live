@@ -45,7 +45,7 @@ const MATCH_CENTRE_ITEMS: ExploreItem[] = [
   { label: 'Live Match', href: '/', enabled: true },
   { label: 'Predictions', href: '/#predict', enabled: true },
   { label: 'Leaderboard', href: '/#leaderboard', enabled: true },
-  { label: 'Chat', href: '/#chat', enabled: false },
+  { label: 'Chat', href: '/#chat', enabled: true },
   { label: 'Ask the Match', href: '/#ask', enabled: false },
 ];
 
@@ -66,7 +66,9 @@ export const CONNECT_ITEMS = [
 ] as const;
 
 interface FooterProps {
-  onNavigate: (target: AppRoute | '/#predict' | '/#leaderboard') => (event: MouseEvent<HTMLAnchorElement>) => void;
+  onNavigate: (
+    target: AppRoute | '/#predict' | '/#leaderboard' | '/#chat',
+  ) => (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
 /**
@@ -94,10 +96,7 @@ export function Footer({ onNavigate }: FooterProps) {
             <ul className="mt-2.5 sm:mt-3.5 space-y-0.5 sm:space-y-2.5 text-sm">
               {MATCH_CENTRE_ITEMS.map((item) => (
                 <li key={item.label}>
-                  {item.enabled &&
-                  item.href !== '#' &&
-                  item.href !== '/#chat' &&
-                  item.href !== '/#ask' ? (
+                  {item.enabled && item.href !== '#' && item.href !== '/#ask' ? (
                     <a
                       href={item.href}
                       onClick={onNavigate(item.href)}

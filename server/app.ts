@@ -1,6 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { config } from './config.ts';
 import { authRouter } from './routes/auth.ts';
+import { chatRouter } from './routes/chat.ts';
 import { healthRouter } from './routes/health.ts';
 import { matchesRouter } from './routes/matches.ts';
 import { predictionsRouter } from './routes/predictions.ts';
@@ -55,6 +56,7 @@ export function createApiApp(): express.Express {
   app.use('/api', authRouter);
   app.use('/api', matchesRouter);
   app.use('/api', predictionsRouter);
+  app.use('/api', chatRouter);
 
   // Return clean JSON 404 for unknown API paths rather than falling through to HTML.
   app.use('/api', (_req, res) => {

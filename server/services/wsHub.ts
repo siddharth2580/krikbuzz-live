@@ -2,6 +2,7 @@ import type { Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { config } from '../config.ts';
 import { getBallsSince } from '../db/ballsRepo.ts';
+import { getRecentChatMessages } from '../db/chatRepo.ts';
 import { matchStore, type MatchEventListener } from './matchStore.ts';
 import type { BallEvent, MatchState, WsClientMessage, WsServerMessage } from '../types.ts';
 
@@ -15,7 +16,7 @@ interface TrackedSocket extends WebSocket {
   isAlive: boolean;
   subscriptions: Set<string>;
   /**
-   * Tracks matches currently replaying missed balls from SQLite.
+   * Tracks matches currently replaying missed balls from PostgreSQL.
    * Any live ball arriving during replay is buffered per matchId so clients
    * receive missed DB balls first, then live balls, with zero gaps and zero duplicates.
    */
@@ -44,7 +45,7 @@ function parseSinceParam(raw: string | null): number | null | undefined {
  *
  * Connection modes:
  * - `/ws?matchId=demo` (no `since`): sends `match:snapshot` with current state + last 12 balls.
- * - `/ws?matchId=demo&since=<seq>`: replays every missed ball (`seq > since`) from SQLite
+ * - `/ws?matchId=demo&since=<seq>`: replays every missed ball (`seq > since`) from PostgreSQL
  *   in ascending order as `{ type: "ball", seq, ball, state }`, buffering any live balls
  *   generated during replay and flushing them afterwards with no gaps and no duplicates.
  */
@@ -82,7 +83,7 @@ class WsHub {
             message: 'Query parameter "since" must be a non-negative integer.',
           });
         } else if (initialMatchId && MATCH_ID_PATTERN.test(initialMatchId)) {
-          this.subscribeSocket(socket, initialMatchId, sinceParam);
+          void this.subscribeSocket(socket, initialMatchId, sinceParam);
         }
       } catch {
         // Ignore malformed URLs safely and leave client unsubscribed.
@@ -171,7 +172,7 @@ class WsHub {
         this.send(socket, { type: 'error', message: 'Provide a valid matchId to subscribe.' });
         return;
       }
-      this.subscribeSocket(socket, message.matchId, null);
+      void this.subscribeSocket(socket, message.matchId, null);
       return;
     }
 
@@ -182,11 +183,11 @@ class WsHub {
     }
   }
 
-  private subscribeSocket(
+  private async subscribeSocket(
     socket: TrackedSocket,
     matchId: string,
     sinceSeq: number | null,
-  ): void {
+  ): Promise<void> {
     const snapshot = matchStore.getMatchState(matchId);
     if (!snapshot) {
       this.send(socket, { type: 'error', message: `Match "${matchId}" not found.` });
@@ -204,6 +205,7 @@ class WsHub {
         socket.lastSentSeqByMatch.set(matchId, maxSnapshotSeq);
       }
       this.send(socket, { type: 'match:snapshot', matchId, data: snapshot });
+      await this.sendInitialChatHistory(socket, matchId);
       return;
     }
 
@@ -215,8 +217,8 @@ class WsHub {
     socket.lastSentSeqByMatch.set(matchId, sinceSeq);
 
     try {
-      // 2. Fetch every missed ball (seq > sinceSeq) from SQLite in ascending order.
-      const missedBalls = getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
+      // 2. Fetch every missed ball (seq > sinceSeq) from PostgreSQL in ascending order.
+      const missedBalls = await getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
       let highestSeq = sinceSeq;
 
       for (const ball of missedBalls) {
@@ -231,7 +233,7 @@ class WsHub {
         });
       }
 
-      // 3. Flush any live balls buffered while SQLite replay ran, deduped by `seq`.
+      // 3. Flush any live balls buffered while PostgreSQL replay ran, deduped by `seq`.
       const buffered = socket.replayBuffers.get(matchId) ?? [];
       buffered.sort((a, b) => a.seq - b.seq);
       for (const item of buffered) {
@@ -246,6 +248,7 @@ class WsHub {
       }
 
       socket.lastSentSeqByMatch.set(matchId, highestSeq);
+      await this.sendInitialChatHistory(socket, matchId);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[ws] Replay failed for match "${matchId}" since ${sinceSeq}:`, message);
@@ -253,6 +256,20 @@ class WsHub {
     } finally {
       socket.replayingMatches.delete(matchId);
       socket.replayBuffers.delete(matchId);
+    }
+  }
+
+  /**
+   * Sends the last 20 chat messages once when a socket connects/subscribes to a match.
+   * Wrapped in try/catch so a chat query issue never interferes with live ball streaming.
+   */
+  private async sendInitialChatHistory(socket: TrackedSocket, matchId: string): Promise<void> {
+    try {
+      const messages = await getRecentChatMessages(matchId, 20);
+      this.send(socket, { type: 'chat:history', messages });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[ws] Failed to load initial chat history for "${matchId}":`, message);
     }
   }
 
@@ -315,6 +332,11 @@ class WsHub {
       payload = {
         type: 'leaderboard',
         leaderboard: event.leaderboard,
+      };
+    } else if (event.type === 'chat:message') {
+      payload = {
+        type: 'chat',
+        message: event.message,
       };
     } else {
       payload = {

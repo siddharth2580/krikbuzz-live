@@ -1,7 +1,7 @@
 // server/index.ts
-import fs2 from "node:fs";
+import fs from "node:fs";
 import http from "node:http";
-import path2 from "node:path";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express2 from "express";
 
@@ -46,10 +46,10 @@ var config = {
   maxBallHistory: parsePositiveInt(process.env.MAX_BALL_HISTORY, 300),
   /** Maximum balls returned by GET /api/matches/:id/balls?since=<seq> and WS replay. */
   maxBallsSinceLimit: 5e3,
-  /** Number of recent balls loaded from SQLite on server restart. */
+  /** Number of recent balls loaded from PostgreSQL on server restart. */
   restoreBallLimit: 500,
-  /** Path to the SQLite database file (relative to project root or absolute). */
-  databasePath: process.env.DATABASE_PATH?.trim() || "./data/krikbuzz.db",
+  /** PostgreSQL connection string (read strictly from DATABASE_URL env var). */
+  databaseUrl: (process.env.DATABASE_URL ?? "").trim(),
   /** Signing secret for JWT tokens. */
   jwtSecret: resolveJwtSecret(),
   /** JWT lifetime (7 days as required). */
@@ -71,53 +71,122 @@ var config = {
 import bcrypt from "bcryptjs";
 import { Router } from "express";
 
-// server/db/usersRepo.ts
-import crypto2 from "node:crypto";
-
 // server/db/connection.ts
-import fs from "node:fs";
-import path from "node:path";
-import Database from "better-sqlite3";
-var dbInstance = null;
-function resolveDatabasePath() {
-  return path.resolve(process.cwd(), config.databasePath);
-}
-function getDb() {
-  if (dbInstance) {
-    return dbInstance;
+import { Pool } from "pg";
+var poolInstance = null;
+var VALID_SCHEMA_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+function assertDatabaseUrl() {
+  const url = (process.env.DATABASE_URL ?? "").trim();
+  if (!url) {
+    throw new Error(
+      "DATABASE_URL environment variable is required to connect to PostgreSQL. Set DATABASE_URL in your environment or Settings > Secrets."
+    );
   }
-  const dbPath = resolveDatabasePath();
-  const dbDir = path.dirname(dbPath);
-  if (!fs.existsSync(dbDir)) {
-    fs.mkdirSync(dbDir, { recursive: true });
-    console.log(`[db] Created database directory: ${dbDir}`);
-  }
-  const db = new Database(dbPath);
-  db.pragma("journal_mode = WAL");
-  db.pragma("busy_timeout = 5000");
-  db.pragma("foreign_keys = ON");
-  dbInstance = db;
-  console.log(`[db] Connected to SQLite database at ${dbPath}`);
-  return db;
+  return url;
 }
-function closeDb() {
-  if (!dbInstance) return;
+function resolveSslConfig(connectionString) {
   try {
-    dbInstance.close();
-    console.log("[db] SQLite database connection closed.");
+    const parsed = new URL(connectionString);
+    const sslMode = (parsed.searchParams.get("sslmode") ?? "").toLowerCase();
+    if (sslMode === "disable") {
+      return false;
+    }
+    const isLocalHost = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1";
+    if (isLocalHost && sslMode !== "require" && sslMode !== "verify-full" && sslMode !== "verify-ca") {
+      return false;
+    }
+  } catch {
+  }
+  return { rejectUnauthorized: false };
+}
+function resolveTestSchema() {
+  const rawSchema = (process.env.PG_SCHEMA ?? "").trim();
+  if (!rawSchema) return null;
+  if (!VALID_SCHEMA_NAME.test(rawSchema)) {
+    throw new Error("PG_SCHEMA contains invalid characters.");
+  }
+  return rawSchema;
+}
+function isUniqueViolation(err) {
+  return Boolean(err && typeof err === "object" && err.code === "23505");
+}
+function getPool() {
+  if (poolInstance) {
+    return poolInstance;
+  }
+  const connectionString = assertDatabaseUrl();
+  resolveTestSchema();
+  const pool = new Pool({
+    connectionString,
+    ssl: resolveSslConfig(connectionString),
+    max: 10,
+    idleTimeoutMillis: 3e4,
+    connectionTimeoutMillis: 1e4
+  });
+  pool.on("error", (err) => {
+    console.error("[db] Unexpected idle PostgreSQL client error:", err.message);
+  });
+  poolInstance = pool;
+  console.log("[db] PostgreSQL connection pool initialized.");
+  return pool;
+}
+async function query(text, params = []) {
+  const pool = getPool();
+  const testSchema = resolveTestSchema();
+  if (!testSchema) {
+    return pool.query(text, params);
+  }
+  const client = await pool.connect();
+  try {
+    await client.query(`SET search_path TO "${testSchema}", public`);
+    return await client.query(text, params);
+  } finally {
+    client.release();
+  }
+}
+async function withTransaction(fn) {
+  const pool = getPool();
+  const testSchema = resolveTestSchema();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    if (testSchema) {
+      await client.query(`SET LOCAL search_path TO "${testSchema}", public`);
+    }
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      const msg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+      console.error("[db] Failed to roll back PostgreSQL transaction:", msg);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+async function closeDb() {
+  if (!poolInstance) return;
+  const poolToClose = poolInstance;
+  poolInstance = null;
+  try {
+    await poolToClose.end();
+    console.log("[db] PostgreSQL connection pool closed.");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    console.error("[db] Error closing SQLite database:", message);
-  } finally {
-    dbInstance = null;
+    console.error("[db] Error closing PostgreSQL connection pool:", message);
   }
 }
 
 // server/db/usersRepo.ts
+import crypto2 from "node:crypto";
 function mapRowToInternal(row) {
   return {
     id: row.id,
-    email: (row.email ?? "").toLowerCase(),
+    email: row.email.trim().toLowerCase(),
     passwordHash: row.password_hash,
     name: row.name,
     role: row.role === "admin" ? "admin" : "fan",
@@ -132,48 +201,37 @@ function toPublicUser(user) {
     role: user.role
   };
 }
-var cachedDb = null;
-var selectByIdStmt = null;
-var selectByEmailStmt = null;
-var insertUserStmt = null;
-var promoteAdminStmt = null;
-function getStatements() {
-  const db = getDb();
-  if (cachedDb !== db || !selectByIdStmt || !selectByEmailStmt || !insertUserStmt || !promoteAdminStmt) {
-    cachedDb = db;
-    selectByIdStmt = db.prepare(
-      "SELECT id, email, password_hash, name, role, created_at FROM users WHERE id = ?"
-    );
-    selectByEmailStmt = db.prepare(
-      "SELECT id, email, password_hash, name, role, created_at FROM users WHERE email = ? COLLATE NOCASE"
-    );
-    insertUserStmt = db.prepare(
-      "INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-    );
-    promoteAdminStmt = db.prepare(
-      "UPDATE users SET role = 'admin', password_hash = ? WHERE email = ? COLLATE NOCASE AND role != 'admin' OR (email = ? COLLATE NOCASE AND role = 'admin')"
-    );
-  }
-  return { selectByIdStmt, selectByEmailStmt, insertUserStmt, promoteAdminStmt };
-}
-function findUserById(id) {
-  const { selectByIdStmt: selectByIdStmt2 } = getStatements();
-  const row = selectByIdStmt2.get(id);
+async function findUserById(id) {
+  const result = await query(
+    `SELECT id, email, password_hash, name, role, created_at
+     FROM users
+     WHERE id = $1`,
+    [id]
+  );
+  const row = result.rows[0];
   return row ? mapRowToInternal(row) : null;
 }
-function findUserByEmail(email) {
+async function findUserByEmail(email) {
   const normalized = email.trim().toLowerCase();
-  const { selectByEmailStmt: selectByEmailStmt2 } = getStatements();
-  const row = selectByEmailStmt2.get(normalized);
+  const result = await query(
+    `SELECT id, email, password_hash, name, role, created_at
+     FROM users
+     WHERE LOWER(TRIM(email)) = $1`,
+    [normalized]
+  );
+  const row = result.rows[0];
   return row ? mapRowToInternal(row) : null;
 }
-function createUser(input) {
-  const { insertUserStmt: insertUserStmt2 } = getStatements();
+async function createUser(input) {
   const id = crypto2.randomUUID();
   const email = input.email.trim().toLowerCase();
   const name = input.name.trim();
   const createdAt = (/* @__PURE__ */ new Date()).toISOString();
-  insertUserStmt2.run(id, email, input.passwordHash, name, input.role, createdAt);
+  await query(
+    `INSERT INTO users (id, email, password_hash, name, role, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [id, email, input.passwordHash, name, input.role, createdAt]
+  );
   return {
     id,
     email,
@@ -183,10 +241,14 @@ function createUser(input) {
     createdAt
   };
 }
-function ensureAdminRoleAndPassword(email, passwordHash) {
+async function ensureAdminRoleAndPassword(email, passwordHash) {
   const normalized = email.trim().toLowerCase();
-  const { promoteAdminStmt: promoteAdminStmt2 } = getStatements();
-  promoteAdminStmt2.run(passwordHash, normalized, normalized);
+  await query(
+    `UPDATE users
+     SET email = $1, role = 'admin', password_hash = $2
+     WHERE LOWER(TRIM(email)) = $3`,
+    [normalized, passwordHash, normalized]
+  );
 }
 
 // server/middleware/auth.ts
@@ -334,13 +396,13 @@ authRouter.post("/auth/signup", signupRateLimit, async (req, res) => {
     return;
   }
   try {
-    const existing = findUserByEmail(rawEmail);
+    const existing = await findUserByEmail(rawEmail);
     if (existing) {
       res.status(409).json({ error: "An account with this email already exists." });
       return;
     }
     const passwordHash = await bcrypt.hash(rawPassword, config.bcryptSaltRounds);
-    const created = createUser({
+    const created = await createUser({
       email: rawEmail,
       passwordHash,
       name: rawName,
@@ -350,8 +412,7 @@ authRouter.post("/auth/signup", signupRateLimit, async (req, res) => {
     const token = signAuthToken(user);
     res.status(201).json({ token, user });
   } catch (err) {
-    const sqliteErr = err;
-    if (sqliteErr?.code === "SQLITE_CONSTRAINT_UNIQUE") {
+    if (isUniqueViolation(err)) {
       res.status(409).json({ error: "An account with this email already exists." });
       return;
     }
@@ -373,7 +434,7 @@ authRouter.post("/auth/login", loginRateLimit, async (req, res) => {
     return;
   }
   try {
-    const account = findUserByEmail(rawEmail);
+    const account = await findUserByEmail(rawEmail);
     const hashToCompare = account?.passwordHash || DUMMY_PASSWORD_HASH;
     const isMatch = await bcrypt.compare(rawPassword, hashToCompare);
     if (!account || !isMatch) {
@@ -389,177 +450,67 @@ authRouter.post("/auth/login", loginRateLimit, async (req, res) => {
     res.status(500).json({ error: "Failed to sign in." });
   }
 });
-authRouter.get("/auth/me", requireAuth, (req, res) => {
-  const account = req.user ? findUserById(req.user.id) : null;
-  if (!account) {
-    res.status(401).json({ error: "Invalid or expired token." });
-    return;
+authRouter.get("/auth/me", requireAuth, async (req, res) => {
+  try {
+    const account = req.user ? await findUserById(req.user.id) : null;
+    if (!account) {
+      res.status(401).json({ error: "Invalid or expired token." });
+      return;
+    }
+    res.json({ user: toPublicUser(account) });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[auth] Failed to load profile:", message);
+    res.status(500).json({ error: "Failed to load profile." });
   }
-  res.json({ user: toPublicUser(account) });
 });
 
-// server/routes/health.ts
+// server/routes/chat.ts
 import { Router as Router2 } from "express";
 
-// server/db/ballsRepo.ts
-function mapBallRow(row) {
-  return {
-    id: row.id,
-    seq: row.sequence,
-    sequence: row.sequence,
-    matchId: row.match_id,
-    innings: row.innings === 2 ? 2 : 1,
-    over: row.over,
-    ballInOver: row.ball_in_over,
-    overLabel: `${row.over}.${row.ball_in_over}`,
-    batsman: row.batsman,
-    bowler: row.bowler,
-    runs: row.runs,
-    extras: row.extras,
-    extraRuns: row.extra_runs,
-    totalRuns: row.total_runs,
-    isLegalDelivery: Boolean(row.is_legal),
-    isWicket: Boolean(row.is_wicket),
-    wicketType: row.wicket_type,
-    dismissedBatsman: row.dismissed_batsman,
-    commentary: row.commentary,
-    timestamp: row.created_at
-  };
-}
-var cachedDb2 = null;
-var insertBallStmt = null;
-var selectLatestBallsStmt = null;
-var selectBallsBeforeStmt = null;
-var selectBallsSinceStmt = null;
-var selectMaxSequenceStmt = null;
-function getStatements2() {
-  const db = getDb();
-  if (cachedDb2 !== db || !insertBallStmt || !selectLatestBallsStmt || !selectBallsBeforeStmt || !selectBallsSinceStmt || !selectMaxSequenceStmt) {
-    cachedDb2 = db;
-    insertBallStmt = db.prepare(`
-      INSERT OR IGNORE INTO balls (
-        id, match_id, innings, over, ball_in_over, sequence,
-        batsman, bowler, runs, extras, extra_runs, total_runs,
-        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    selectLatestBallsStmt = db.prepare(`
-      SELECT
-        id, match_id, innings, over, ball_in_over, sequence,
-        batsman, bowler, runs, extras, extra_runs, total_runs,
-        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
-      FROM balls
-      WHERE match_id = ?
-      ORDER BY sequence DESC
-      LIMIT ?
-    `);
-    selectBallsBeforeStmt = db.prepare(`
-      SELECT
-        id, match_id, innings, over, ball_in_over, sequence,
-        batsman, bowler, runs, extras, extra_runs, total_runs,
-        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
-      FROM balls
-      WHERE match_id = ? AND sequence < ?
-      ORDER BY sequence DESC
-      LIMIT ?
-    `);
-    selectBallsSinceStmt = db.prepare(`
-      SELECT
-        id, match_id, innings, over, ball_in_over, sequence,
-        batsman, bowler, runs, extras, extra_runs, total_runs,
-        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
-      FROM balls
-      WHERE match_id = ? AND sequence > ?
-      ORDER BY sequence ASC
-      LIMIT ?
-    `);
-    selectMaxSequenceStmt = db.prepare(`
-      SELECT MAX(sequence) AS max_seq
-      FROM balls
-      WHERE match_id = ?
-    `);
-  }
-  return {
-    insertBallStmt,
-    selectLatestBallsStmt,
-    selectBallsBeforeStmt,
-    selectBallsSinceStmt,
-    selectMaxSequenceStmt
-  };
-}
-function insertBall(ball) {
-  const { insertBallStmt: insertBallStmt2 } = getStatements2();
-  insertBallStmt2.run(
-    ball.id,
-    ball.matchId,
-    ball.innings,
-    ball.over,
-    ball.ballInOver,
-    ball.sequence,
-    ball.batsman,
-    ball.bowler,
-    ball.runs,
-    ball.extras,
-    ball.extraRuns,
-    ball.totalRuns,
-    ball.isLegalDelivery ? 1 : 0,
-    ball.isWicket ? 1 : 0,
-    ball.wicketType,
-    ball.dismissedBatsman,
-    ball.commentary,
-    ball.timestamp
+// server/db/chatRepo.ts
+import crypto3 from "node:crypto";
+async function insertChatMessage(input) {
+  const id = crypto3.randomUUID();
+  const createdAt = input.createdAt ?? (/* @__PURE__ */ new Date()).toISOString();
+  await query(
+    `INSERT INTO chat_messages (id, user_id, match_id, text, created_at)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [id, input.userId, input.matchId, input.text, createdAt]
   );
+  return {
+    id,
+    userId: input.userId,
+    name: input.userName,
+    text: input.text,
+    createdAt
+  };
 }
-function getLastBallsChronological(matchId, limit) {
-  const { selectLatestBallsStmt: selectLatestBallsStmt2 } = getStatements2();
-  const rows = selectLatestBallsStmt2.all(matchId, limit);
-  return rows.reverse().map(mapBallRow);
-}
-function getBallHistory(matchId, limit, beforeSequence) {
-  const { selectLatestBallsStmt: selectLatestBallsStmt2, selectBallsBeforeStmt: selectBallsBeforeStmt2 } = getStatements2();
-  const rows = beforeSequence !== void 0 ? selectBallsBeforeStmt2.all(matchId, beforeSequence, limit) : selectLatestBallsStmt2.all(matchId, limit);
-  return rows.map(mapBallRow);
-}
-function getBallsSince(matchId, sinceSeq, limit) {
-  const { selectBallsSinceStmt: selectBallsSinceStmt2 } = getStatements2();
-  const rows = selectBallsSinceStmt2.all(matchId, sinceSeq, limit);
-  return rows.map(mapBallRow);
-}
-function getMaxBallSequence(matchId) {
-  const { selectMaxSequenceStmt: selectMaxSequenceStmt2 } = getStatements2();
-  const row = selectMaxSequenceStmt2.get(matchId);
-  return row?.max_seq ?? 0;
+async function getRecentChatMessages(matchId, limit) {
+  const result = await query(
+    `SELECT
+       c.id AS id,
+       c.user_id AS user_id,
+       u.name AS name,
+       c.text AS text,
+       c.created_at AS created_at
+     FROM chat_messages c
+     INNER JOIN users u ON u.id = c.user_id
+     WHERE c.match_id = $1
+     ORDER BY c.created_at DESC, c.id DESC
+     LIMIT $2`,
+    [matchId, limit]
+  );
+  return result.rows.reverse().map((row) => ({
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    text: row.text,
+    createdAt: row.created_at
+  }));
 }
 
 // server/db/matchesRepo.ts
-var cachedDb3 = null;
-var upsertMatchStmt = null;
-var selectMatchByIdStmt = null;
-var existsMatchByIdStmt = null;
-function getStatements3() {
-  const db = getDb();
-  if (cachedDb3 !== db || !upsertMatchStmt || !selectMatchByIdStmt || !existsMatchByIdStmt) {
-    cachedDb3 = db;
-    upsertMatchStmt = db.prepare(`
-      INSERT INTO matches (id, match_number, title, status, innings, created_at, updated_at, state_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        match_number = excluded.match_number,
-        title = excluded.title,
-        status = excluded.status,
-        innings = excluded.innings,
-        updated_at = excluded.updated_at,
-        state_json = excluded.state_json
-    `);
-    selectMatchByIdStmt = db.prepare(
-      "SELECT id, match_number, title, status, innings, created_at, updated_at, state_json FROM matches WHERE id = ?"
-    );
-    existsMatchByIdStmt = db.prepare(
-      "SELECT id FROM matches WHERE id = ?"
-    );
-  }
-  return { upsertMatchStmt, selectMatchByIdStmt, existsMatchByIdStmt };
-}
 function serializeMatchState(record) {
   const payload = {
     id: record.id,
@@ -596,28 +547,46 @@ function isValidSerializedState(value) {
   const candidate = value;
   return typeof candidate.id === "string" && typeof candidate.matchNumber === "number" && typeof candidate.score === "number" && typeof candidate.wickets === "number" && typeof candidate.legalBalls === "number" && typeof candidate.ballSequence === "number" && (candidate.innings === 1 || candidate.innings === 2) && typeof candidate.currentBowlerName === "string" && Array.isArray(candidate.bowlerStats) && Boolean(candidate.teamA?.players?.length) && Boolean(candidate.teamB?.players?.length) && Boolean(candidate.battingTeam?.players?.length) && Boolean(candidate.bowlingTeam?.bowlers?.length) && Boolean(candidate.striker?.name) && Boolean(candidate.nonStriker?.name);
 }
-function upsertMatch(record) {
-  const { upsertMatchStmt: upsertMatchStmt2 } = getStatements3();
+async function upsertMatch(record) {
   const stateJson = serializeMatchState(record);
   const timestamp = record.updatedAt || (/* @__PURE__ */ new Date()).toISOString();
-  upsertMatchStmt2.run(
-    record.id,
-    record.matchNumber,
-    record.title,
-    record.status,
-    record.innings,
-    timestamp,
-    timestamp,
-    stateJson
+  await query(
+    `INSERT INTO matches (id, match_number, title, status, innings, created_at, updated_at, state_json)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (id) DO UPDATE SET
+       match_number = EXCLUDED.match_number,
+       title = EXCLUDED.title,
+       status = EXCLUDED.status,
+       innings = EXCLUDED.innings,
+       updated_at = EXCLUDED.updated_at,
+       state_json = EXCLUDED.state_json`,
+    [
+      record.id,
+      record.matchNumber,
+      record.title,
+      record.status,
+      record.innings,
+      timestamp,
+      timestamp,
+      stateJson
+    ]
   );
 }
-function matchExists(matchId) {
-  const { existsMatchByIdStmt: existsMatchByIdStmt2 } = getStatements3();
-  return Boolean(existsMatchByIdStmt2.get(matchId));
+async function matchExists(matchId) {
+  const result = await query(
+    "SELECT id FROM matches WHERE id = $1",
+    [matchId]
+  );
+  return result.rowCount !== null && result.rowCount > 0;
 }
-function loadMatchRecord(matchId) {
-  const { selectMatchByIdStmt: selectMatchByIdStmt2 } = getStatements3();
-  const row = selectMatchByIdStmt2.get(matchId);
+async function loadMatchRecord(matchId) {
+  const result = await query(
+    `SELECT id, match_number, title, status, innings, created_at, updated_at, state_json
+     FROM matches
+     WHERE id = $1`,
+    [matchId]
+  );
+  const row = result.rows[0];
   if (!row || !row.state_json) {
     return null;
   }
@@ -629,6 +598,160 @@ function loadMatchRecord(matchId) {
     ...parsed,
     bowlerStats: new Map(parsed.bowlerStats)
   };
+}
+
+// server/services/chatRateLimiter.ts
+var WINDOW_MS = 1e4;
+var MAX_MESSAGES_PER_WINDOW = 5;
+var timestampsByUser = /* @__PURE__ */ new Map();
+function checkAndConsumeChatRateLimit(userId, now = Date.now()) {
+  const cutoff = now - WINDOW_MS;
+  const existing = timestampsByUser.get(userId);
+  const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+  if (recent.length >= MAX_MESSAGES_PER_WINDOW) {
+    timestampsByUser.set(userId, recent);
+    const retryAfterMs = Math.max(1, recent[0] + WINDOW_MS - now);
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.ceil(retryAfterMs / 1e3)
+    };
+  }
+  recent.push(now);
+  timestampsByUser.set(userId, recent);
+  if (timestampsByUser.size > 1e3) {
+    for (const [id, list] of timestampsByUser.entries()) {
+      const latest = list[list.length - 1] ?? 0;
+      if (latest <= cutoff) {
+        timestampsByUser.delete(id);
+      }
+    }
+  }
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+// server/db/ballsRepo.ts
+function mapBallRow(row) {
+  const seq = Number(row.sequence);
+  const over = Number(row.over);
+  const ballInOver = Number(row.ball_in_over);
+  return {
+    id: row.id,
+    seq,
+    sequence: seq,
+    matchId: row.match_id,
+    innings: Number(row.innings) === 2 ? 2 : 1,
+    over,
+    ballInOver,
+    overLabel: `${over}.${ballInOver}`,
+    batsman: row.batsman,
+    bowler: row.bowler,
+    runs: Number(row.runs),
+    extras: row.extras,
+    extraRuns: Number(row.extra_runs),
+    totalRuns: Number(row.total_runs),
+    isLegalDelivery: Boolean(Number(row.is_legal)),
+    isWicket: Boolean(Number(row.is_wicket)),
+    wicketType: row.wicket_type,
+    dismissedBatsman: row.dismissed_batsman,
+    commentary: row.commentary,
+    timestamp: row.created_at
+  };
+}
+async function insertBall(ball) {
+  await query(
+    `INSERT INTO balls (
+       id, match_id, innings, over, ball_in_over, sequence,
+       batsman, bowler, runs, extras, extra_runs, total_runs,
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+     ) VALUES (
+       $1, $2, $3, $4, $5, $6,
+       $7, $8, $9, $10, $11, $12,
+       $13, $14, $15, $16, $17, $18
+     )
+     ON CONFLICT DO NOTHING`,
+    [
+      ball.id,
+      ball.matchId,
+      ball.innings,
+      ball.over,
+      ball.ballInOver,
+      ball.sequence,
+      ball.batsman,
+      ball.bowler,
+      ball.runs,
+      ball.extras,
+      ball.extraRuns,
+      ball.totalRuns,
+      ball.isLegalDelivery ? 1 : 0,
+      ball.isWicket ? 1 : 0,
+      ball.wicketType,
+      ball.dismissedBatsman,
+      ball.commentary,
+      ball.timestamp
+    ]
+  );
+}
+async function getLastBallsChronological(matchId, limit) {
+  const result = await query(
+    `SELECT
+       id, match_id, innings, over, ball_in_over, sequence,
+       batsman, bowler, runs, extras, extra_runs, total_runs,
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+     FROM balls
+     WHERE match_id = $1
+     ORDER BY sequence DESC
+     LIMIT $2`,
+    [matchId, limit]
+  );
+  return result.rows.reverse().map(mapBallRow);
+}
+async function getBallHistory(matchId, limit, beforeSequence) {
+  const result = beforeSequence !== void 0 ? await query(
+    `SELECT
+             id, match_id, innings, over, ball_in_over, sequence,
+             batsman, bowler, runs, extras, extra_runs, total_runs,
+             is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+           FROM balls
+           WHERE match_id = $1 AND sequence < $2
+           ORDER BY sequence DESC
+           LIMIT $3`,
+    [matchId, beforeSequence, limit]
+  ) : await query(
+    `SELECT
+             id, match_id, innings, over, ball_in_over, sequence,
+             batsman, bowler, runs, extras, extra_runs, total_runs,
+             is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+           FROM balls
+           WHERE match_id = $1
+           ORDER BY sequence DESC
+           LIMIT $2`,
+    [matchId, limit]
+  );
+  return result.rows.map(mapBallRow);
+}
+async function getBallsSince(matchId, sinceSeq, limit) {
+  const result = await query(
+    `SELECT
+       id, match_id, innings, over, ball_in_over, sequence,
+       batsman, bowler, runs, extras, extra_runs, total_runs,
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+     FROM balls
+     WHERE match_id = $1 AND sequence > $2
+     ORDER BY sequence ASC
+     LIMIT $3`,
+    [matchId, sinceSeq, limit]
+  );
+  return result.rows.map(mapBallRow);
+}
+async function getMaxBallSequence(matchId) {
+  const result = await query(
+    `SELECT COALESCE(MAX(sequence), 0) AS max_seq
+     FROM balls
+     WHERE match_id = $1`,
+    [matchId]
+  );
+  const raw = result.rows[0]?.max_seq;
+  return raw !== null && raw !== void 0 ? Number(raw) : 0;
 }
 
 // server/services/matchStore.ts
@@ -688,6 +811,8 @@ var MatchStore = class {
   constructor() {
     this.matches = /* @__PURE__ */ new Map();
     this.listeners = /* @__PURE__ */ new Set();
+    /** Per-match promise queue so DB writes always execute in strict order (match upsert before ball insert). */
+    this.writeQueues = /* @__PURE__ */ new Map();
   }
   /**
    * Registers a callback (used by the WebSocket hub) to receive real-time events.
@@ -705,23 +830,35 @@ var MatchStore = class {
     }
   }
   /**
-   * Inserts or replaces a match record in memory and persists it to SQLite.
+   * Serializes asynchronous PostgreSQL writes for a given match ID so foreign keys
+   * and state snapshots never race or finish out of order.
    */
-  setMatch(record) {
-    this.matches.set(record.id, record);
-    this.persistMatch(record);
+  enqueueWrite(matchId, task) {
+    const previous = this.writeQueues.get(matchId) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    this.writeQueues.set(matchId, next);
+    return next;
   }
   /**
-   * Safely persists the current match snapshot to SQLite.
-   * Errors are logged rather than thrown so transient disk glitches never stop the live loop.
+   * Inserts or replaces a match record in memory and persists it to PostgreSQL.
    */
-  persistMatch(record) {
-    try {
-      upsertMatch(record);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`[store] Failed to persist match "${record.id}":`, message);
-    }
+  async setMatch(record) {
+    this.matches.set(record.id, record);
+    await this.persistMatch(record);
+  }
+  /**
+   * Safely persists the current match snapshot to PostgreSQL.
+   * Errors are logged rather than thrown so transient glitches never stop the live loop.
+   */
+  async persistMatch(record) {
+    await this.enqueueWrite(record.id, async () => {
+      try {
+        await upsertMatch(record);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[store] Failed to persist match "${record.id}":`, message);
+      }
+    });
   }
   /**
    * Returns the mutable internal record for simulator updates.
@@ -781,22 +918,31 @@ var MatchStore = class {
     return record.balls.slice(start).reverse().map((ball) => ({ ...ball }));
   }
   /**
-   * Appends a ball to the bounded in-memory history and emits a `ball:new` event.
+   * Appends a ball to bounded in-memory history, persists it to PostgreSQL
+   * (after upserting the parent match row), and emits a `ball:new` event.
    */
-  recordBall(record, ball) {
+  async recordBall(record, ball) {
     record.balls.push(ball);
     const memoryCap = Math.max(config.maxBallHistory, config.restoreBallLimit);
     if (record.balls.length > memoryCap) {
       record.balls.splice(0, record.balls.length - memoryCap);
     }
     record.updatedAt = ball.timestamp;
-    this.persistMatch(record);
-    try {
-      insertBall(ball);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`[store] Failed to persist ball "${ball.id}":`, message);
-    }
+    await this.enqueueWrite(record.id, async () => {
+      try {
+        await upsertMatch(record);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[store] Failed to persist match "${record.id}":`, message);
+        return;
+      }
+      try {
+        await insertBall(ball);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[store] Failed to persist ball "${ball.id}":`, message);
+      }
+    });
     const state = this.toPublicState(record);
     this.emit({ type: "ball:new", matchId: record.id, ball, state });
     return state;
@@ -804,9 +950,9 @@ var MatchStore = class {
   /**
    * Notifies listeners that the match transitioned from innings 1 to innings 2.
    */
-  notifyInningsChange(record, message) {
+  async notifyInningsChange(record, message) {
     record.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    this.persistMatch(record);
+    await this.persistMatch(record);
     const state = this.toPublicState(record);
     this.emit({ type: "innings:change", matchId: record.id, message, state });
     return state;
@@ -814,9 +960,9 @@ var MatchStore = class {
   /**
    * Replaces a finished match with a fresh one and emits a `match:reset` event.
    */
-  resetMatch(nextRecord, previousResult) {
+  async resetMatch(nextRecord, previousResult) {
     this.matches.set(nextRecord.id, nextRecord);
-    this.persistMatch(nextRecord);
+    await this.persistMatch(nextRecord);
     const state = this.toPublicState(nextRecord);
     this.emit({
       type: "match:reset",
@@ -825,6 +971,27 @@ var MatchStore = class {
       state
     });
     return state;
+  }
+  /**
+   * Broadcasts updated leaderboard standings to listeners subscribed to a match.
+   */
+  emitLeaderboardUpdate(matchId, leaderboard) {
+    this.emit({ type: "leaderboard:update", matchId, leaderboard });
+  }
+  /**
+   * Broadcasts an individual scored prediction result to listeners subscribed to a match.
+   */
+  emitPredictionResult(matchId, result) {
+    this.emit({ type: "prediction:result", matchId, result });
+  }
+  /**
+   * Broadcasts a moderated chat message asynchronously via `setImmediate`
+   * so chat fan-out never delays or blocks the live ball broadcast pipeline.
+   */
+  emitChatMessage(matchId, message) {
+    setImmediate(() => {
+      this.emit({ type: "chat:message", matchId, message });
+    });
   }
   getMatchCount() {
     return this.matches.size;
@@ -874,6 +1041,342 @@ var MatchStore = class {
 };
 var matchStore = new MatchStore();
 
+// server/services/moderationService.ts
+import { GoogleGenAI } from "@google/genai";
+var MODERATION_TIMEOUT_MS = 3e3;
+var LOCAL_BLOCK_PATTERNS = [
+  // Threats & violence
+  {
+    pattern: /\b(kill\s+you|murder\s+you|i\s+will\s+kill|hope\s+you\s+die|go\s+die|kys)\b/i,
+    reason: "Threatening or violent language is not allowed."
+  },
+  // Personal attacks, hate statements, and mild/common insults
+  {
+    pattern: /\b(i\s+hate\s+you|hate\s+you|shut\s+up|stfu|idiot|idiots|stupid|loser|losers|moron|dumbass|dumb|imbecile|trash|pathetic|worthless|clown|scum|jerk|fool|disgusting\s+person|you\s+suck|go\s+to\s+hell)\b/i,
+    reason: "Insults, name-calling, or personal attacks are not allowed."
+  },
+  // English profanity & slurs
+  {
+    pattern: /\b(fuck|fucker|fucking|motherfucker|bitch|bastard|asshole|cunt|dickhead|dick|slut|whore|rape|rapist|nigger|nigga|faggot|retard|retarded|shithead|bullshit|piss\s+off|son\s+of\s+a\s+bitch)\b/i,
+    reason: "Abusive or offensive language is not allowed."
+  },
+  // Common Hindi / Hinglish abuse & insults
+  {
+    pattern: /\b(chutiya|chutiye|chuitya|madarchod|maderchod|bhenchod|behenchod|bhosdi|bhosdike|bsdk|gandu|gaandu|harami|haramkhor|kamina|kamine|kuttiya|kutte|kutta|suar|ullu|nalayak|bewakoof|bevakoof|bewakuf|bakwas|tatti|lodu|laudu|loda|lauda|lund|randi|chodu|jhatu|gand|mc|bc|bkl|mkc|bkm|terimaa|teribehn|pagal|saala|sala|kameena|kameene|ghatiya)\b/i,
+    reason: "Abusive or insulting language is not allowed."
+  },
+  // Sexual content
+  {
+    pattern: /\b(porn|xxx|nudes|sex\s+chat|onlyfans|escort\s+service|blowjob|boobs)\b/i,
+    reason: "Sexual content is not allowed."
+  },
+  // Spam / scam links
+  {
+    pattern: /\b(free\s+bitcoin|crypto\s+giveaway|double\s+your\s+money|t\.me\/|bit\.ly\/|whatsapp\s*\+?\d)\b/i,
+    reason: "Spam or promotional links are not allowed."
+  },
+  // Extreme repeated-character flooding (15+ identical non-whitespace chars in a row)
+  {
+    pattern: /(\S)\1{14,}/,
+    reason: "Spam or repetitive flooding is not allowed."
+  }
+];
+var COMPACT_BLOCK_PHRASES = [
+  { phrase: "ihateyou", reason: "Insults, name-calling, or personal attacks are not allowed." },
+  { phrase: "killyou", reason: "Threatening or violent language is not allowed." },
+  { phrase: "shutup", reason: "Insults, name-calling, or personal attacks are not allowed." },
+  { phrase: "motherfucker", reason: "Abusive or offensive language is not allowed." },
+  { phrase: "madarchod", reason: "Abusive or insulting language is not allowed." },
+  { phrase: "bhenchod", reason: "Abusive or insulting language is not allowed." },
+  { phrase: "behenchod", reason: "Abusive or insulting language is not allowed." },
+  { phrase: "bhosdike", reason: "Abusive or insulting language is not allowed." },
+  { phrase: "chutiya", reason: "Abusive or insulting language is not allowed." },
+  { phrase: "asshole", reason: "Abusive or offensive language is not allowed." }
+];
+function buildNormalizedVariants(raw) {
+  const lowered = raw.toLowerCase().replace(/@/g, "a").replace(/4/g, "a").replace(/0/g, "o").replace(/[1!|]/g, "i").replace(/3/g, "e").replace(/[$5]/g, "s").replace(/7/g, "t");
+  const normalized = lowered.replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const collapsed = normalized.replace(/([a-z])\1+/g, "$1");
+  const despaced = normalized.replace(
+    /\b(?:[a-z]\s+){2,}[a-z]\b/g,
+    (run) => run.replace(/\s+/g, "")
+  );
+  const despacedCollapsed = despaced.replace(/([a-z])\1+/g, "$1");
+  const compact = collapsed.replace(/\s+/g, "");
+  return {
+    raw,
+    normalized,
+    collapsed,
+    despaced: despacedCollapsed,
+    compact
+  };
+}
+var cachedApiKey = null;
+var cachedClient = null;
+var authErrorWarnedForKey = null;
+function isAuthError(err) {
+  const status = err?.status ?? err?.code;
+  if (status === 401 || status === 403) {
+    return true;
+  }
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  return /\b(401|403|UNAUTHENTICATED|API_KEY_INVALID|ACCESS_TOKEN_TYPE_UNSUPPORTED|PERMISSION_DENIED)\b/i.test(
+    message
+  );
+}
+function getGeminiClient() {
+  const apiKey = (process.env.GEMINI_API_KEY ?? "").trim();
+  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+    console.warn(
+      "[moderation] Warning: GEMINI_API_KEY is missing; falling back to local blocklist check only."
+    );
+    return null;
+  }
+  if (!cachedClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
+    authErrorWarnedForKey = null;
+    cachedClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+    });
+  }
+  return cachedClient;
+}
+function runLocalModerationCheck(text) {
+  const variants = buildNormalizedVariants(text);
+  const candidates = [
+    variants.raw,
+    variants.normalized,
+    variants.collapsed,
+    variants.despaced
+  ];
+  for (const entry of LOCAL_BLOCK_PATTERNS) {
+    for (const candidate of candidates) {
+      if (entry.pattern.test(candidate)) {
+        return {
+          allowed: false,
+          reason: entry.reason,
+          source: "local-blocklist"
+        };
+      }
+    }
+  }
+  for (const item of COMPACT_BLOCK_PHRASES) {
+    if (variants.compact.includes(item.phrase)) {
+      return {
+        allowed: false,
+        reason: item.reason,
+        source: "local-blocklist"
+      };
+    }
+  }
+  return { allowed: true, reason: "", source: "local-blocklist" };
+}
+async function withTimeout(promise, timeoutMs) {
+  let timer;
+  const timeoutPromise = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Gemini moderation timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+function parseModerationVerdict(rawText) {
+  if (!rawText) return null;
+  const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (typeof parsed.allowed !== "boolean" || typeof parsed.reason !== "string") {
+      return null;
+    }
+    const reason = parsed.reason.trim().length > 0 ? parsed.reason.trim().slice(0, 160) : parsed.allowed ? "" : "Message violated chat community guidelines.";
+    return { allowed: parsed.allowed, reason };
+  } catch {
+    return null;
+  }
+}
+function logDecision(result) {
+  const status = result.allowed ? "allowed" : "blocked";
+  const suffix = result.reason ? ` reason=${JSON.stringify(result.reason)}` : "";
+  console.log(`[moderation] path=${result.source} result=${status}${suffix}`);
+}
+async function moderateChatMessage(text) {
+  const localResult = runLocalModerationCheck(text);
+  if (!localResult.allowed) {
+    logDecision(localResult);
+    return localResult;
+  }
+  const client = getGeminiClient();
+  if (!client) {
+    const fallback = { allowed: true, reason: "", source: "fallback" };
+    logDecision(fallback);
+    return fallback;
+  }
+  if (cachedApiKey && authErrorWarnedForKey === cachedApiKey) {
+    const fallback = { allowed: true, reason: "", source: "fallback" };
+    logDecision(fallback);
+    return fallback;
+  }
+  const model = (process.env.GEMINI_MODEL ?? "").trim() || "gemini-2.5-flash";
+  try {
+    const interaction = await withTimeout(
+      client.interactions.create({
+        model,
+        system_instruction: 'You are a strict content moderator for a live cricket fan chat room. BLOCK any insult, name-calling, harassment, personal attack, hate, threat, sexual content, profanity, or spam \u2014 including mild insults directed at a person (such as idiot, stupid, loser, trash, moron, clown, shut up) and statements like "I hate you". ALLOW normal cricket banter, cheering, and criticism of play or performance (for example "Great shot!", "terrible bowling", "worst over", "awful drop"). Respond ONLY with strict JSON matching {"allowed": boolean, "reason": string}. Set reason to "" when allowed is true.',
+        input: `Classify this fan chat message: ${JSON.stringify(text)}`,
+        generation_config: {
+          temperature: 0
+        },
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              allowed: { type: "boolean" },
+              reason: { type: "string" }
+            },
+            required: ["allowed", "reason"]
+          }
+        }
+      }),
+      MODERATION_TIMEOUT_MS
+    );
+    const verdict = parseModerationVerdict(interaction.output_text);
+    if (!verdict) {
+      throw new Error("Gemini returned unparseable moderation JSON");
+    }
+    const result = {
+      allowed: verdict.allowed,
+      reason: verdict.reason,
+      source: "gemini"
+    };
+    logDecision(result);
+    return result;
+  } catch (err) {
+    if (isAuthError(err)) {
+      if (cachedApiKey && authErrorWarnedForKey !== cachedApiKey) {
+        authErrorWarnedForKey = cachedApiKey;
+        console.warn(
+          "[moderation] Warning: GEMINI_API_KEY was rejected (401/403). Check the key in Settings > Secrets; falling back to local blocklist check only."
+        );
+      }
+    } else {
+      const message = err instanceof Error ? err.message : "Unknown moderation error";
+      console.warn(`[moderation] Warning: Gemini call failed (${message}).`);
+    }
+    const fallback = { allowed: true, reason: "", source: "fallback" };
+    logDecision(fallback);
+    return fallback;
+  }
+}
+
+// server/routes/chat.ts
+var chatRouter = Router2();
+var VALID_MATCH_ID = /^[a-zA-Z0-9_-]{1,64}$/;
+var MAX_MESSAGE_LENGTH = 200;
+var DEFAULT_CHAT_LIMIT = 50;
+var MAX_CHAT_LIMIT = 100;
+chatRouter.post("/matches/:id/chat", requireAuth, async (req, res) => {
+  const matchId = req.params.id;
+  if (!VALID_MATCH_ID.test(matchId)) {
+    res.status(400).json({ error: "Invalid match ID format." });
+    return;
+  }
+  const existsInMemory = Boolean(matchStore.getRecord(matchId));
+  if (!existsInMemory && !await matchExists(matchId)) {
+    res.status(404).json({ error: `Match "${matchId}" not found.` });
+    return;
+  }
+  const body = req.body;
+  if (!body || typeof body.text !== "string") {
+    res.status(400).json({ error: 'Field "text" must be a non-empty string.' });
+    return;
+  }
+  const trimmed = body.text.trim();
+  if (trimmed.length < 1 || trimmed.length > MAX_MESSAGE_LENGTH) {
+    res.status(400).json({
+      error: `Message must be between 1 and ${MAX_MESSAGE_LENGTH} characters.`
+    });
+    return;
+  }
+  const rateResult = checkAndConsumeChatRateLimit(req.user.id);
+  if (!rateResult.allowed) {
+    res.setHeader("Retry-After", String(rateResult.retryAfterSeconds));
+    res.status(429).json({
+      error: "Too many messages. Please slow down.",
+      retryAfterSeconds: rateResult.retryAfterSeconds
+    });
+    return;
+  }
+  const moderation = await moderateChatMessage(trimmed);
+  if (!moderation.allowed) {
+    res.status(422).json({
+      error: "Message blocked by moderation",
+      reason: moderation.reason || "Message violated chat guidelines."
+    });
+    return;
+  }
+  try {
+    const savedMessage = await insertChatMessage({
+      matchId,
+      userId: req.user.id,
+      userName: req.user.name,
+      text: trimmed
+    });
+    matchStore.emitChatMessage(matchId, savedMessage);
+    res.status(201).json({ message: savedMessage });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[chat] Failed to save chat message for "${matchId}":`, message);
+    res.status(500).json({ error: "Failed to save message." });
+  }
+});
+chatRouter.get("/matches/:id/chat", async (req, res) => {
+  const matchId = req.params.id;
+  if (!VALID_MATCH_ID.test(matchId)) {
+    res.status(400).json({ error: "Invalid match ID format." });
+    return;
+  }
+  const existsInMemory = Boolean(matchStore.getRecord(matchId));
+  if (!existsInMemory && !await matchExists(matchId)) {
+    res.status(404).json({ error: `Match "${matchId}" not found.` });
+    return;
+  }
+  let limit = DEFAULT_CHAT_LIMIT;
+  const rawLimit = req.query.limit;
+  if (rawLimit !== void 0 && rawLimit !== "") {
+    if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+      res.status(400).json({ error: 'Query parameter "limit" must be a positive integer.' });
+      return;
+    }
+    const parsed = Number.parseInt(rawLimit, 10);
+    if (parsed < 1) {
+      res.status(400).json({ error: 'Query parameter "limit" must be at least 1.' });
+      return;
+    }
+    limit = Math.min(parsed, MAX_CHAT_LIMIT);
+  }
+  try {
+    const messages = await getRecentChatMessages(matchId, limit);
+    res.json({ messages });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[chat] Failed to load chat messages for "${matchId}":`, message);
+    res.status(500).json({ error: "Failed to load chat messages." });
+  }
+});
+
+// server/routes/health.ts
+import { Router as Router3 } from "express";
+
 // server/services/wsHub.ts
 import { WebSocket, WebSocketServer } from "ws";
 var MATCH_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -913,7 +1416,7 @@ var WsHub = class {
             message: 'Query parameter "since" must be a non-negative integer.'
           });
         } else if (initialMatchId && MATCH_ID_PATTERN.test(initialMatchId)) {
-          this.subscribeSocket(socket, initialMatchId, sinceParam);
+          void this.subscribeSocket(socket, initialMatchId, sinceParam);
         }
       } catch {
       }
@@ -988,7 +1491,7 @@ var WsHub = class {
         this.send(socket, { type: "error", message: "Provide a valid matchId to subscribe." });
         return;
       }
-      this.subscribeSocket(socket, message.matchId, null);
+      void this.subscribeSocket(socket, message.matchId, null);
       return;
     }
     if (message.type === "unsubscribe" && message.matchId) {
@@ -997,7 +1500,7 @@ var WsHub = class {
       socket.replayBuffers.delete(message.matchId);
     }
   }
-  subscribeSocket(socket, matchId, sinceSeq) {
+  async subscribeSocket(socket, matchId, sinceSeq) {
     const snapshot = matchStore.getMatchState(matchId);
     if (!snapshot) {
       this.send(socket, { type: "error", message: `Match "${matchId}" not found.` });
@@ -1013,6 +1516,7 @@ var WsHub = class {
         socket.lastSentSeqByMatch.set(matchId, maxSnapshotSeq);
       }
       this.send(socket, { type: "match:snapshot", matchId, data: snapshot });
+      await this.sendInitialChatHistory(socket, matchId);
       return;
     }
     socket.subscriptions.add(matchId);
@@ -1020,7 +1524,7 @@ var WsHub = class {
     socket.replayBuffers.set(matchId, []);
     socket.lastSentSeqByMatch.set(matchId, sinceSeq);
     try {
-      const missedBalls = getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
+      const missedBalls = await getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
       let highestSeq = sinceSeq;
       for (const ball of missedBalls) {
         const seq = ball.seq ?? ball.sequence;
@@ -1046,6 +1550,7 @@ var WsHub = class {
         });
       }
       socket.lastSentSeqByMatch.set(matchId, highestSeq);
+      await this.sendInitialChatHistory(socket, matchId);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[ws] Replay failed for match "${matchId}" since ${sinceSeq}:`, message);
@@ -1053,6 +1558,19 @@ var WsHub = class {
     } finally {
       socket.replayingMatches.delete(matchId);
       socket.replayBuffers.delete(matchId);
+    }
+  }
+  /**
+   * Sends the last 20 chat messages once when a socket connects/subscribes to a match.
+   * Wrapped in try/catch so a chat query issue never interferes with live ball streaming.
+   */
+  async sendInitialChatHistory(socket, matchId) {
+    try {
+      const messages = await getRecentChatMessages(matchId, 20);
+      this.send(socket, { type: "chat:history", messages });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[ws] Failed to load initial chat history for "${matchId}":`, message);
     }
   }
   broadcastMatchEvent(event) {
@@ -1087,15 +1605,38 @@ var WsHub = class {
       }
       return;
     }
-    const payload = event.type === "innings:change" ? {
-      type: "innings:change",
-      matchId: event.matchId,
-      data: { message: event.message, state: event.state }
-    } : {
-      type: "match:reset",
-      matchId: event.matchId,
-      data: { previousResult: event.previousResult, state: event.state }
-    };
+    let payload;
+    if (event.type === "innings:change") {
+      payload = {
+        type: "innings:change",
+        matchId: event.matchId,
+        data: { message: event.message, state: event.state }
+      };
+    } else if (event.type === "match:reset") {
+      payload = {
+        type: "match:reset",
+        matchId: event.matchId,
+        data: { previousResult: event.previousResult, state: event.state }
+      };
+    } else if (event.type === "leaderboard:update") {
+      payload = {
+        type: "leaderboard",
+        leaderboard: event.leaderboard
+      };
+    } else if (event.type === "chat:message") {
+      payload = {
+        type: "chat",
+        message: event.message
+      };
+    } else {
+      payload = {
+        type: "prediction_result",
+        userId: event.result.userId,
+        over: event.result.over,
+        points: event.result.points,
+        status: event.result.status
+      };
+    }
     const serialized = JSON.stringify(payload);
     for (const client of this.wss.clients) {
       const tracked = client;
@@ -1164,6 +1705,221 @@ var AUSTRALIA = {
   ]
 };
 var DEMO_VENUE = "Melbourne Cricket Ground";
+
+// server/db/predictionsRepo.ts
+import crypto4 from "node:crypto";
+
+// server/services/predictionService.ts
+var VALID_BUCKETS = ["0-5", "6-10", "11+"];
+function isValidBucket(value) {
+  return typeof value === "string" && VALID_BUCKETS.includes(value);
+}
+function getRunsBucket(totalRuns) {
+  if (totalRuns <= 5) return "0-5";
+  if (totalRuns <= 10) return "6-10";
+  return "11+";
+}
+function evaluatePrediction(predicted, actual) {
+  const diff = Math.abs(VALID_BUCKETS.indexOf(predicted) - VALID_BUCKETS.indexOf(actual));
+  if (diff === 0) {
+    return { status: "won", points: 10 };
+  }
+  if (diff === 1) {
+    return { status: "near", points: 3 };
+  }
+  return { status: "lost", points: 0 };
+}
+function hasOverStarted(record, innings, over) {
+  if (innings < record.innings) {
+    return true;
+  }
+  if (innings > record.innings) {
+    return false;
+  }
+  const currentOver = Math.floor(record.legalBalls / config.ballsPerOver);
+  if (over < currentOver) {
+    return true;
+  }
+  const matchPrefix = `${record.id}-m${record.matchNumber}-`;
+  return record.balls.some(
+    (ball) => ball.id.startsWith(matchPrefix) && ball.innings === innings && ball.over === over
+  );
+}
+function getOpenOverInfo(record) {
+  const currentOver = Math.floor(record.legalBalls / config.ballsPerOver);
+  if (currentOver >= record.totalOvers) {
+    return {
+      matchNumber: record.matchNumber,
+      innings: record.innings,
+      openOver: null,
+      state: "locked"
+    };
+  }
+  const currentOverStarted = hasOverStarted(record, record.innings, currentOver);
+  const candidateOver = currentOverStarted ? currentOver + 1 : currentOver;
+  if (candidateOver >= record.totalOvers) {
+    return {
+      matchNumber: record.matchNumber,
+      innings: record.innings,
+      openOver: null,
+      state: "locked"
+    };
+  }
+  return {
+    matchNumber: record.matchNumber,
+    innings: record.innings,
+    openOver: candidateOver,
+    state: "open"
+  };
+}
+function calculateOverTotalRuns(record, matchNumber, innings, over) {
+  const matchPrefix = `${record.id}-m${matchNumber}-`;
+  let total = 0;
+  for (const ball of record.balls) {
+    if (ball.id.startsWith(matchPrefix) && ball.innings === innings && ball.over === over) {
+      total += ball.totalRuns;
+    }
+  }
+  return total;
+}
+
+// server/db/predictionsRepo.ts
+function mapRow(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    matchId: row.match_id,
+    matchNumber: Number(row.match_number),
+    innings: Number(row.innings) === 2 ? 2 : 1,
+    over: Number(row.over_number),
+    bucket: row.bucket,
+    status: row.status,
+    points: Number(row.points),
+    createdAt: row.created_at
+  };
+}
+async function createPrediction(params) {
+  const id = crypto4.randomUUID();
+  const createdAt = params.createdAt ?? (/* @__PURE__ */ new Date()).toISOString();
+  await query(
+    `INSERT INTO predictions (
+       id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 0, $8)`,
+    [
+      id,
+      params.userId,
+      params.matchId,
+      params.matchNumber,
+      params.innings,
+      params.over,
+      params.bucket,
+      createdAt
+    ]
+  );
+  return {
+    id,
+    userId: params.userId,
+    matchId: params.matchId,
+    matchNumber: params.matchNumber,
+    innings: params.innings,
+    over: params.over,
+    bucket: params.bucket,
+    status: "pending",
+    points: 0,
+    createdAt
+  };
+}
+async function getUserPredictions(userId, matchId, matchNumber) {
+  const result = await query(
+    `SELECT
+       id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at
+     FROM predictions
+     WHERE user_id = $1 AND match_id = $2 AND match_number = $3
+     ORDER BY innings DESC, over_number DESC, created_at DESC`,
+    [userId, matchId, matchNumber]
+  );
+  return result.rows.map(mapRow);
+}
+async function scoreOverPredictionsTransaction(matchId, matchNumber, innings, overNumber, actualTotalRuns) {
+  const actualBucket = getRunsBucket(actualTotalRuns);
+  return withTransaction(async (client) => {
+    const pendingResult = await client.query(
+      `SELECT id, user_id, bucket, over_number
+       FROM predictions
+       WHERE match_id = $1
+         AND match_number = $2
+         AND innings = $3
+         AND over_number = $4
+         AND status = 'pending'
+       FOR UPDATE`,
+      [matchId, matchNumber, innings, overNumber]
+    );
+    if (pendingResult.rows.length === 0) {
+      return [];
+    }
+    const results = [];
+    for (const row of pendingResult.rows) {
+      const { status, points } = evaluatePrediction(row.bucket, actualBucket);
+      const updateResult = await client.query(
+        `UPDATE predictions
+         SET status = $1, points = $2
+         WHERE id = $3 AND status = 'pending'`,
+        [status, points, row.id]
+      );
+      if (updateResult.rowCount && updateResult.rowCount > 0) {
+        results.push({
+          userId: row.user_id,
+          over: Number(row.over_number),
+          points,
+          status
+        });
+      }
+    }
+    return results;
+  });
+}
+async function getLeaderboard(matchId, matchNumber, scope = "match") {
+  const result = scope === "all" ? await query(
+    `SELECT
+             p.user_id AS user_id,
+             u.name AS name,
+             COALESCE(SUM(p.points), 0) AS points,
+             COUNT(p.id) AS predictions_count,
+             SUM(CASE WHEN p.status = 'won' THEN 1 ELSE 0 END) AS correct_count
+           FROM predictions p
+           INNER JOIN users u ON u.id = p.user_id
+           WHERE p.match_id = $1
+             AND p.status <> 'pending'
+           GROUP BY p.user_id, u.name
+           ORDER BY points DESC, correct_count DESC, MIN(p.created_at) ASC
+           LIMIT 20`,
+    [matchId]
+  ) : await query(
+    `SELECT
+             p.user_id AS user_id,
+             u.name AS name,
+             COALESCE(SUM(p.points), 0) AS points,
+             COUNT(p.id) AS predictions_count,
+             SUM(CASE WHEN p.status = 'won' THEN 1 ELSE 0 END) AS correct_count
+           FROM predictions p
+           INNER JOIN users u ON u.id = p.user_id
+           WHERE p.match_id = $1
+             AND p.match_number = $2
+             AND p.status <> 'pending'
+           GROUP BY p.user_id, u.name
+           ORDER BY points DESC, correct_count DESC, MIN(p.created_at) ASC
+           LIMIT 20`,
+    [matchId, matchNumber]
+  );
+  return result.rows.map((row, index) => ({
+    rank: index + 1,
+    userId: row.user_id,
+    name: row.name,
+    points: Number(row.points),
+    predictionsCount: Number(row.predictions_count),
+    correctCount: Number(row.correct_count)
+  }));
+}
 
 // server/simulator/ballSimulator.ts
 var WICKET_TYPES = ["bowled", "caught", "lbw", "run-out", "stumped"];
@@ -1250,7 +2006,7 @@ function buildMatchResult(record) {
   const runMargin = firstInningsScore - record.score;
   return `${record.bowlingTeam.name} won by ${runMargin} run${runMargin === 1 ? "" : "s"}`;
 }
-function startSecondInnings(record) {
+async function startSecondInnings(record) {
   const firstInningsScore = record.score;
   record.firstInnings = {
     teamCode: record.battingTeam.code,
@@ -1276,22 +2032,24 @@ function startSecondInnings(record) {
   matchStore.getOrCreateBowlerStats(record, record.currentBowlerName);
   record.status = "live";
   const message = `Innings break complete. ${record.battingTeam.name} need ${record.target} runs in ${record.totalOvers} overs.`;
-  matchStore.notifyInningsChange(record, message);
+  await matchStore.notifyInningsChange(record, message);
 }
 var BallSimulator = class {
   constructor() {
     this.timer = null;
     this.isRunning = false;
+    this.isStepping = false;
   }
   /**
-   * Seeds the demo match in the in-memory store and starts generating balls.
+   * Restores the demo match (and its last 500 balls) from PostgreSQL when available,
+   * otherwise starts a fresh demo match, then begins the interval timer.
    */
-  start() {
+  async start() {
     if (this.isRunning) return;
     if (!matchStore.getRecord(config.demoMatchId)) {
-      const restored = this.tryRestoreDemoMatch();
+      const restored = await this.tryRestoreDemoMatch();
       if (restored) {
-        matchStore.setMatch(restored);
+        await matchStore.setMatch(restored);
         console.log(
           `[simulator] Restored match "${restored.id}" (#${restored.matchNumber}, ${restored.score}/${restored.wickets} in ${formatOvers(restored.legalBalls)} ov, ${restored.balls.length} balls loaded).`
         );
@@ -1303,13 +2061,13 @@ var BallSimulator = class {
           DEMO_VENUE,
           1
         );
-        matchStore.setMatch(initialRecord);
+        await matchStore.setMatch(initialRecord);
         console.log(`[simulator] Starting fresh demo match "${config.demoMatchId}".`);
       }
     }
     this.isRunning = true;
     this.timer = setInterval(() => {
-      this.stepDemoMatch();
+      void this.stepDemoMatch();
     }, config.demoBallIntervalMs);
     console.log(
       `[simulator] Started demo match "${config.demoMatchId}" (1 ball every ${config.demoBallIntervalMs}ms)`
@@ -1333,28 +2091,28 @@ var BallSimulator = class {
     };
   }
   /**
-   * Attempts to restore the demo match state and its last 500 balls from SQLite.
+   * Attempts to restore the demo match state and its last 500 balls from PostgreSQL.
    * Returns null if no match has been saved yet or if loading fails for any reason,
    * so the simulator cleanly falls back to starting a fresh match.
    */
-  tryRestoreDemoMatch() {
+  async tryRestoreDemoMatch() {
     try {
-      const saved = loadMatchRecord(config.demoMatchId);
+      const saved = await loadMatchRecord(config.demoMatchId);
       if (!saved) {
         return null;
       }
-      const balls = getLastBallsChronological(config.demoMatchId, config.restoreBallLimit);
-      const maxDbSequence = getMaxBallSequence(config.demoMatchId);
+      const balls = await getLastBallsChronological(config.demoMatchId, config.restoreBallLimit);
+      const maxDbSequence = await getMaxBallSequence(config.demoMatchId);
       return {
         ...saved,
-        // Ensure the next ball sequence is strictly greater than any row already in SQLite.
+        // Ensure the next ball sequence is strictly greater than any row already in PostgreSQL.
         ballSequence: Math.max(saved.ballSequence, maxDbSequence),
         balls
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.warn(
-        `[simulator] Failed to restore match "${config.demoMatchId}" from SQLite (${message}). Starting fresh.`
+        `[simulator] Failed to restore match "${config.demoMatchId}" from PostgreSQL (${message}). Starting fresh.`
       );
       return null;
     }
@@ -1362,9 +2120,11 @@ var BallSimulator = class {
   /**
    * Advances the given match by one ball immediately (used by both the interval loop
    * and the admin POST /api/matches/:id/simulate { action: "next" } endpoint).
+   * An optional `outcomeOverride` lets automated tests verify extras and exact over scoring
+   * through the real simulator path without exposing any override over HTTP.
    */
-  triggerNextBall(matchId = config.demoMatchId) {
-    const result = this.stepMatch(matchId);
+  async triggerNextBall(matchId = config.demoMatchId, outcomeOverride) {
+    const result = await this.stepMatch(matchId, outcomeOverride);
     if (!result) return null;
     return {
       ball: result,
@@ -1373,9 +2133,9 @@ var BallSimulator = class {
   }
   /**
    * Immediately replaces a match with a fresh match #N+1 while keeping `ballSequence`
-   * strictly monotonic so SQLite replay and `since` cursors never collide.
+   * strictly monotonic so PostgreSQL replay and `since` cursors never collide.
    */
-  forceResetMatch(matchId = config.demoMatchId) {
+  async forceResetMatch(matchId = config.demoMatchId) {
     const record = matchStore.getRecord(matchId);
     if (!record) return null;
     const nextMatchNumber = record.matchNumber + 1;
@@ -1393,18 +2153,29 @@ var BallSimulator = class {
     return matchStore.resetMatch(freshMatch, "Match reset by admin");
   }
   /**
-   * Advances the demo match by exactly one delivery, automatically switching
-   * innings or starting a fresh match when the current one ends.
+   * Advances the demo match by exactly one delivery, guarded so overlapping timer
+   * ticks never race if a PostgreSQL round-trip takes longer than the interval.
    */
-  stepDemoMatch() {
-    this.stepMatch(config.demoMatchId);
+  async stepDemoMatch() {
+    if (this.isStepping) return;
+    this.isStepping = true;
+    try {
+      await this.stepMatch(config.demoMatchId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[simulator] Unexpected error during demo match tick:", message);
+    } finally {
+      this.isStepping = false;
+    }
   }
-  stepMatch(matchId) {
+  async stepMatch(matchId, outcomeOverride) {
     const record = matchStore.getRecord(matchId);
     if (!record) return null;
-    const outcome = rollDeliveryOutcome();
+    const outcome = outcomeOverride ?? rollDeliveryOutcome();
     const isLegalDelivery = outcome.extras !== "wide" && outcome.extras !== "no-ball";
     const totalRuns = outcome.runs + outcome.extraRuns;
+    const completedMatchNumber = record.matchNumber;
+    const completedInnings = record.innings;
     const over = Math.floor(record.legalBalls / config.ballsPerOver);
     const ballInOver = record.legalBalls % config.ballsPerOver + 1;
     const overLabel = `${over}.${ballInOver}`;
@@ -1462,19 +2233,49 @@ var BallSimulator = class {
       commentary: buildCommentary(activeBowler, facingBatter, outcome),
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     };
-    matchStore.recordBall(record, ball);
+    await matchStore.recordBall(record, ball);
+    const isOverComplete = isLegalDelivery && record.legalBalls % config.ballsPerOver === 0;
+    if (isOverComplete) {
+      try {
+        const overTotalRuns = calculateOverTotalRuns(
+          record,
+          completedMatchNumber,
+          completedInnings,
+          over
+        );
+        const scoredResults = await scoreOverPredictionsTransaction(
+          record.id,
+          completedMatchNumber,
+          completedInnings,
+          over,
+          overTotalRuns
+        );
+        if (scoredResults.length > 0) {
+          for (const result of scoredResults) {
+            matchStore.emitPredictionResult(record.id, result);
+          }
+          const leaderboard = await getLeaderboard(record.id, completedMatchNumber, "match");
+          matchStore.emitLeaderboardUpdate(record.id, leaderboard);
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(
+          `[simulator] Failed to score predictions for "${record.id}" over ${over}:`,
+          message
+        );
+      }
+    }
     let stateMutatedAfterBall = false;
     const runsThatRotateStrike = outcome.runs + (outcome.extras === "bye" ? outcome.extraRuns : 0);
     if (!outcome.isWicket && runsThatRotateStrike % 2 === 1) {
       swapStrike(record);
       stateMutatedAfterBall = true;
     }
-    const isOverComplete = isLegalDelivery && record.legalBalls % config.ballsPerOver === 0;
     const maxLegalBalls = record.totalOvers * config.ballsPerOver;
     const isInningsFinished = record.wickets >= config.maxWickets || record.legalBalls >= maxLegalBalls || record.innings === 2 && record.target !== null && record.score >= record.target;
     if (isInningsFinished) {
       if (record.innings === 1) {
-        startSecondInnings(record);
+        await startSecondInnings(record);
       } else {
         const result = buildMatchResult(record);
         const nextMatchNumber = record.matchNumber + 1;
@@ -1490,7 +2291,7 @@ var BallSimulator = class {
           // Keep ball sequence strictly increasing across matches so DB history pagination never collides.
           record.ballSequence
         );
-        matchStore.resetMatch(freshMatch, result);
+        await matchStore.resetMatch(freshMatch, result);
         console.log(`[simulator] Match ended (${result}). Auto-starting match #${nextMatchNumber}.`);
       }
       return ball;
@@ -1501,7 +2302,7 @@ var BallSimulator = class {
       stateMutatedAfterBall = true;
     }
     if (stateMutatedAfterBall) {
-      matchStore.persistMatch(record);
+      await matchStore.persistMatch(record);
     }
     return ball;
   }
@@ -1509,7 +2310,7 @@ var BallSimulator = class {
 var ballSimulator = new BallSimulator();
 
 // server/routes/health.ts
-var healthRouter = Router2();
+var healthRouter = Router3();
 healthRouter.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
@@ -1526,9 +2327,9 @@ healthRouter.get("/health/details", (_req, res) => {
 });
 
 // server/routes/matches.ts
-import { Router as Router3 } from "express";
-var matchesRouter = Router3();
-var VALID_MATCH_ID = /^[a-zA-Z0-9_-]{1,64}$/;
+import { Router as Router4 } from "express";
+var matchesRouter = Router4();
+var VALID_MATCH_ID2 = /^[a-zA-Z0-9_-]{1,64}$/;
 matchesRouter.get("/matches", (_req, res) => {
   const matches = matchStore.listMatches();
   res.json({
@@ -1538,7 +2339,7 @@ matchesRouter.get("/matches", (_req, res) => {
 });
 matchesRouter.get("/matches/:id", (req, res) => {
   const matchId = req.params.id;
-  if (!VALID_MATCH_ID.test(matchId)) {
+  if (!VALID_MATCH_ID2.test(matchId)) {
     res.status(400).json({ error: "Invalid match ID format." });
     return;
   }
@@ -1549,9 +2350,9 @@ matchesRouter.get("/matches/:id", (req, res) => {
   }
   res.json(state);
 });
-matchesRouter.get("/matches/:id/balls", (req, res) => {
+matchesRouter.get("/matches/:id/balls", async (req, res) => {
   const matchId = req.params.id;
-  if (!VALID_MATCH_ID.test(matchId)) {
+  if (!VALID_MATCH_ID2.test(matchId)) {
     res.status(400).json({ error: "Invalid match ID format." });
     return;
   }
@@ -1568,11 +2369,11 @@ matchesRouter.get("/matches/:id/balls", (req, res) => {
     }
     try {
       const existsInMemory = Boolean(matchStore.getRecord(matchId));
-      if (!existsInMemory && !matchExists(matchId)) {
+      if (!existsInMemory && !await matchExists(matchId)) {
         res.status(404).json({ error: `Match "${matchId}" not found.` });
         return;
       }
-      const balls2 = getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
+      const balls2 = await getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
       res.json({ balls: balls2 });
       return;
     } catch (err) {
@@ -1609,9 +2410,9 @@ matchesRouter.get("/matches/:id/balls", (req, res) => {
     balls
   });
 });
-matchesRouter.get("/matches/:id/history", (req, res) => {
+matchesRouter.get("/matches/:id/history", async (req, res) => {
   const matchId = req.params.id;
-  if (!VALID_MATCH_ID.test(matchId)) {
+  if (!VALID_MATCH_ID2.test(matchId)) {
     res.status(400).json({ error: "Invalid match ID format." });
     return;
   }
@@ -1645,11 +2446,11 @@ matchesRouter.get("/matches/:id/history", (req, res) => {
   }
   try {
     const existsInMemory = Boolean(matchStore.getRecord(matchId));
-    if (!existsInMemory && !matchExists(matchId)) {
+    if (!existsInMemory && !await matchExists(matchId)) {
       res.status(404).json({ error: `Match "${matchId}" not found.` });
       return;
     }
-    const balls = getBallHistory(matchId, limit, before);
+    const balls = await getBallHistory(matchId, limit, before);
     const nextBefore = balls.length === limit ? balls[balls.length - 1].seq : null;
     res.json({
       matchId,
@@ -1666,9 +2467,9 @@ matchesRouter.get("/matches/:id/history", (req, res) => {
     res.status(500).json({ error: "Failed to load match history." });
   }
 });
-matchesRouter.post("/matches/:id/simulate", requireAuth, requireRole("admin"), (req, res) => {
+matchesRouter.post("/matches/:id/simulate", requireAuth, requireRole("admin"), async (req, res) => {
   const matchId = req.params.id;
-  if (!VALID_MATCH_ID.test(matchId)) {
+  if (!VALID_MATCH_ID2.test(matchId)) {
     res.status(400).json({ error: "Invalid match ID format." });
     return;
   }
@@ -1678,28 +2479,169 @@ matchesRouter.post("/matches/:id/simulate", requireAuth, requireRole("admin"), (
     res.status(400).json({ error: 'Field "action" must be either "next" or "reset".' });
     return;
   }
-  if (action === "next") {
-    const result = ballSimulator.triggerNextBall(matchId);
-    if (!result) {
+  try {
+    if (action === "next") {
+      const result = await ballSimulator.triggerNextBall(matchId);
+      if (!result) {
+        res.status(404).json({ error: `Match "${matchId}" not found.` });
+        return;
+      }
+      res.status(200).json({
+        action: "next",
+        ball: result.ball,
+        state: result.state
+      });
+      return;
+    }
+    const state = await ballSimulator.forceResetMatch(matchId);
+    if (!state) {
       res.status(404).json({ error: `Match "${matchId}" not found.` });
       return;
     }
     res.status(200).json({
-      action: "next",
-      ball: result.ball,
-      state: result.state
+      action: "reset",
+      state
     });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[matches] Simulator action "${action}" failed for "${matchId}":`, message);
+    res.status(500).json({ error: "Failed to execute simulator action." });
+  }
+});
+
+// server/routes/predictions.ts
+import { Router as Router5 } from "express";
+var predictionsRouter = Router5();
+var VALID_MATCH_ID3 = /^[a-zA-Z0-9_-]{1,64}$/;
+predictionsRouter.post("/matches/:id/predictions", requireAuth, async (req, res) => {
+  const matchId = req.params.id;
+  if (!VALID_MATCH_ID3.test(matchId)) {
+    res.status(400).json({ error: "Invalid match ID format." });
     return;
   }
-  const state = ballSimulator.forceResetMatch(matchId);
-  if (!state) {
+  const record = matchStore.getRecord(matchId);
+  if (!record) {
     res.status(404).json({ error: `Match "${matchId}" not found.` });
     return;
   }
-  res.status(200).json({
-    action: "reset",
-    state
-  });
+  const body = req.body;
+  if (!isValidBucket(body?.bucket)) {
+    res.status(400).json({
+      error: `Field "bucket" must be one of: ${VALID_BUCKETS.join(", ")}.`
+    });
+    return;
+  }
+  const innings = body?.innings;
+  if (innings !== 1 && innings !== 2) {
+    res.status(400).json({ error: 'Field "innings" must be 1 or 2.' });
+    return;
+  }
+  const over = body?.over;
+  if (typeof over !== "number" || !Number.isInteger(over) || over < 0 || over >= record.totalOvers) {
+    res.status(400).json({
+      error: `Field "over" must be an integer between 0 and ${record.totalOvers - 1}.`
+    });
+    return;
+  }
+  if (innings < record.innings) {
+    res.status(409).json({ error: "Predictions are locked for this over" });
+    return;
+  }
+  if (innings > record.innings) {
+    res.status(400).json({
+      error: "Only the upcoming over in the current innings can be predicted."
+    });
+    return;
+  }
+  if (hasOverStarted(record, innings, over)) {
+    res.status(409).json({ error: "Predictions are locked for this over" });
+    return;
+  }
+  const { openOver } = getOpenOverInfo(record);
+  if (openOver === null) {
+    res.status(409).json({ error: "Predictions are locked for this over" });
+    return;
+  }
+  if (over !== openOver) {
+    res.status(400).json({
+      error: `Only the upcoming over (over ${openOver}) can be predicted.`
+    });
+    return;
+  }
+  try {
+    const prediction = await createPrediction({
+      userId: req.user.id,
+      matchId: record.id,
+      matchNumber: record.matchNumber,
+      innings,
+      over,
+      bucket: body.bucket
+    });
+    res.status(201).json(prediction);
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      res.status(409).json({ error: "You have already predicted this over." });
+      return;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[predictions] Failed to save prediction:", message);
+    res.status(500).json({ error: "Failed to save prediction." });
+  }
+});
+predictionsRouter.get("/matches/:id/predictions/me", requireAuth, async (req, res) => {
+  const matchId = req.params.id;
+  if (!VALID_MATCH_ID3.test(matchId)) {
+    res.status(400).json({ error: "Invalid match ID format." });
+    return;
+  }
+  const record = matchStore.getRecord(matchId);
+  if (!record) {
+    res.status(404).json({ error: `Match "${matchId}" not found.` });
+    return;
+  }
+  try {
+    const openInfo = getOpenOverInfo(record);
+    const predictions = await getUserPredictions(req.user.id, record.id, record.matchNumber);
+    res.json({
+      matchId: record.id,
+      matchNumber: openInfo.matchNumber,
+      innings: openInfo.innings,
+      openOver: openInfo.openOver,
+      state: openInfo.state,
+      predictions
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[predictions] Failed to load predictions for "${matchId}":`, message);
+    res.status(500).json({ error: "Failed to load predictions." });
+  }
+});
+predictionsRouter.get("/matches/:id/leaderboard", async (req, res) => {
+  const matchId = req.params.id;
+  if (!VALID_MATCH_ID3.test(matchId)) {
+    res.status(400).json({ error: "Invalid match ID format." });
+    return;
+  }
+  const record = matchStore.getRecord(matchId);
+  if (!record) {
+    res.status(404).json({ error: `Match "${matchId}" not found.` });
+    return;
+  }
+  const scopeParam = req.query.scope;
+  const scope = scopeParam === "all" ? "all" : "match";
+  try {
+    const leaderboard = await getLeaderboard(record.id, record.matchNumber, scope);
+    res.json({
+      matchId: record.id,
+      matchNumber: record.matchNumber,
+      scope,
+      leaderboard
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[predictions] Failed to load leaderboard for "${matchId}":`, message);
+    res.status(500).json({ error: "Failed to load leaderboard." });
+  }
 });
 
 // server/app.ts
@@ -1733,6 +2675,8 @@ function createApiApp() {
   app2.use("/api", healthRouter);
   app2.use("/api", authRouter);
   app2.use("/api", matchesRouter);
+  app2.use("/api", predictionsRouter);
+  app2.use("/api", chatRouter);
   app2.use("/api", (_req, res) => {
     res.status(404).json({ error: "API route not found." });
   });
@@ -1749,69 +2693,23 @@ function attachFinalErrorHandlers(app2) {
 }
 
 // server/db/migrations.ts
-function migrateUsersTableIfNeeded() {
-  const db = getDb();
-  const columns = db.prepare("PRAGMA table_info(users)").all();
-  const columnNames = new Set(columns.map((c) => c.name));
-  if (columnNames.size === 0) {
-    db.exec(`
-      CREATE TABLE users (
+async function runMigrations() {
+  await withTransaction(async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
-        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        email TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         name TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'fan' CHECK (role IN ('fan', 'admin')),
         created_at TEXT NOT NULL
       );
     `);
-    return;
-  }
-  if (columnNames.has("email") && columnNames.has("password_hash") && columnNames.has("name") && columnNames.has("role")) {
-    db.exec(`
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
-      ON users(email COLLATE NOCASE)
-      WHERE email IS NOT NULL;
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower
+      ON users (LOWER(TRIM(email)));
     `);
-    return;
-  }
-  console.log("[db] Migrating users table from Step 3 schema to Step 4A auth schema...");
-  db.pragma("foreign_keys = OFF");
-  try {
-    const rebuildUsers = db.transaction(() => {
-      db.exec(`
-        CREATE TABLE users_new (
-          id TEXT PRIMARY KEY,
-          email TEXT UNIQUE COLLATE NOCASE,
-          password_hash TEXT NOT NULL,
-          name TEXT NOT NULL,
-          role TEXT NOT NULL DEFAULT 'fan' CHECK (role IN ('fan', 'admin')),
-          created_at TEXT NOT NULL
-        );
-      `);
-      const sourceNameExpr = columnNames.has("name") ? "name" : columnNames.has("display_name") ? "display_name" : "'User'";
-      db.exec(`
-        INSERT INTO users_new (id, email, password_hash, name, role, created_at)
-        SELECT id, NULL, '', ${sourceNameExpr}, 'fan', created_at
-        FROM users;
-      `);
-      db.exec("DROP TABLE users;");
-      db.exec("ALTER TABLE users_new RENAME TO users;");
-      db.exec(`
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
-        ON users(email COLLATE NOCASE)
-        WHERE email IS NOT NULL;
-      `);
-    });
-    rebuildUsers();
-  } finally {
-    db.pragma("foreign_keys = ON");
-  }
-}
-function runMigrations() {
-  const db = getDb();
-  migrateUsersTableIfNeeded();
-  const migrate = db.transaction(() => {
-    db.exec(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS matches (
         id TEXT PRIMARY KEY,
         match_number INTEGER NOT NULL,
@@ -1823,10 +2721,10 @@ function runMigrations() {
         state_json TEXT
       );
     `);
-    db.exec(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS balls (
         id TEXT PRIMARY KEY,
-        match_id TEXT NOT NULL,
+        match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
         innings INTEGER NOT NULL,
         over INTEGER NOT NULL,
         ball_in_over INTEGER NOT NULL,
@@ -1843,85 +2741,91 @@ function runMigrations() {
         dismissed_batsman TEXT,
         commentary TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE
+        UNIQUE (match_id, sequence)
       );
     `);
-    db.exec(`
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_balls_match_id
+      ON balls (match_id);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_balls_seq
+      ON balls (sequence);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_balls_match_sequence
+      ON balls (match_id, sequence);
+    `);
+    await client.query(`
       CREATE TABLE IF NOT EXISTS predictions (
         id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        match_id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+        match_number INTEGER NOT NULL DEFAULT 1,
+        innings INTEGER NOT NULL DEFAULT 1 CHECK (innings IN (1, 2)),
         over_number INTEGER NOT NULL,
-        predicted_outcome TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'won', 'lost')),
+        bucket TEXT NOT NULL CHECK (bucket IN ('0-5', '6-10', '11+')),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'won', 'near', 'lost')),
         points INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE
+        UNIQUE (user_id, match_id, match_number, innings, over_number)
       );
     `);
-    db.exec(`
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_predictions_user_match
+      ON predictions (user_id, match_id);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_predictions_scoring
+      ON predictions (match_id, match_number, innings, over_number, status);
+    `);
+    await client.query(`
       CREATE TABLE IF NOT EXISTS chat_messages (
         id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        match_id TEXT NOT NULL,
-        message TEXT NOT NULL,
-        is_flagged INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
       );
     `);
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_balls_match_sequence
-      ON balls(match_id, sequence);
-    `);
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_predictions_user_match
-      ON predictions(user_id, match_id);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_chat_messages_match_created
+      ON chat_messages (match_id, created_at);
     `);
   });
-  migrate();
   console.log("[db] Migrations complete (users, matches, balls, predictions, chat_messages).");
 }
 
 // server/db/seedAdmin.ts
 import bcrypt2 from "bcryptjs";
-function seedAdminUser() {
-  const { adminEmail, adminPassword, bcryptSaltRounds } = config;
+async function seedAdminUser() {
+  const adminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD ?? "";
   if (!adminEmail || !adminPassword) {
-    console.log(
-      "[auth] Admin seeding skipped (set ADMIN_EMAIL and ADMIN_PASSWORD in .env to enable)."
-    );
-    return;
+    console.log("[auth] Admin seeding skipped (ADMIN_EMAIL or ADMIN_PASSWORD not set).");
+    return "skipped";
   }
-  if (adminPassword.length < 8) {
-    console.warn("[auth] Admin seeding skipped: ADMIN_PASSWORD must be at least 8 characters.");
-    return;
-  }
-  const existing = findUserByEmail(adminEmail);
-  const passwordHash = bcrypt2.hashSync(adminPassword, bcryptSaltRounds);
+  const existing = await findUserByEmail(adminEmail);
+  const passwordHash = await bcrypt2.hash(adminPassword, config.bcryptSaltRounds);
   if (!existing) {
-    createUser({
+    await createUser({
       email: adminEmail,
       passwordHash,
       name: "Admin",
       role: "admin"
     });
-    console.log(`[auth] Seeded admin account for ${adminEmail}.`);
-    return;
+    console.log(`[auth] Admin created for ${adminEmail}.`);
+    return "created";
   }
-  const passwordMatches = existing.passwordHash ? bcrypt2.compareSync(adminPassword, existing.passwordHash) : false;
-  if (existing.role !== "admin" || !passwordMatches) {
-    ensureAdminRoleAndPassword(adminEmail, passwordHash);
-    console.log(`[auth] Updated seeded admin credentials/role for ${adminEmail}.`);
-  }
+  await ensureAdminRoleAndPassword(adminEmail, passwordHash);
+  console.log(`[auth] Admin updated for ${adminEmail}.`);
+  return "updated";
 }
 
 // server/index.ts
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path2.dirname(__filename);
-var projectRoot = path2.resolve(__dirname, "..");
+var __dirname = path.dirname(__filename);
+var projectRoot = path.resolve(__dirname, "..");
 var app = createApiApp();
 async function attachFrontend() {
   if (config.nodeEnv !== "production") {
@@ -1934,26 +2838,27 @@ async function attachFrontend() {
     app.use(vite.middlewares);
     return;
   }
-  const distDir = path2.resolve(projectRoot, "dist");
-  const indexHtml = path2.resolve(distDir, "index.html");
-  if (fs2.existsSync(distDir)) {
+  const distDir = path.resolve(projectRoot, "dist");
+  const indexHtml = path.resolve(distDir, "index.html");
+  if (fs.existsSync(distDir)) {
     app.use(express2.static(distDir));
   }
   app.get(["/", "/api-tester", "/about", "/terms", "/privacy", "/login", "/signup"], (_req, res) => {
-    if (fs2.existsSync(indexHtml)) {
+    if (fs.existsSync(indexHtml)) {
       res.sendFile(indexHtml);
       return;
     }
     res.status(404).json({ error: "Frontend build not found." });
   });
 }
+assertDatabaseUrl();
 await attachFrontend();
 attachFinalErrorHandlers(app);
-runMigrations();
-seedAdminUser();
+await runMigrations();
+await seedAdminUser();
 var server = http.createServer(app);
 wsHub.attach(server);
-ballSimulator.start();
+await ballSimulator.start();
 server.listen(config.port, "0.0.0.0", () => {
   console.log(
     `[server] Krikbuzz Live API listening on http://localhost:${config.port} (${config.nodeEnv})`
@@ -1964,12 +2869,10 @@ function shutdown(signal) {
   ballSimulator.stop();
   wsHub.close();
   server.close(() => {
-    closeDb();
-    process.exit(0);
+    void closeDb().finally(() => process.exit(0));
   });
   setTimeout(() => {
-    closeDb();
-    process.exit(0);
+    void closeDb().finally(() => process.exit(0));
   }, 5e3).unref();
 }
 process.on("SIGINT", () => shutdown("SIGINT"));

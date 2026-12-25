@@ -1,12 +1,11 @@
 import crypto from 'node:crypto';
-import type Database from 'better-sqlite3';
 import type { PublicUser, UserRole } from '../types.ts';
-import { getDb } from './connection.ts';
+import { query } from './connection.ts';
 
-/** Full internal row shape returned from SQLite (includes password_hash). */
+/** Full internal row shape returned from PostgreSQL (includes password_hash). */
 interface UserRow {
   id: string;
-  email: string | null;
+  email: string;
   password_hash: string;
   name: string;
   role: UserRole;
@@ -22,7 +21,7 @@ export interface InternalUserRecord extends PublicUser {
 function mapRowToInternal(row: UserRow): InternalUserRecord {
   return {
     id: row.id,
-    email: (row.email ?? '').toLowerCase(),
+    email: row.email.trim().toLowerCase(),
     passwordHash: row.password_hash,
     name: row.name,
     role: row.role === 'admin' ? 'admin' : 'fan',
@@ -43,52 +42,31 @@ export function toPublicUser(user: InternalUserRecord): PublicUser {
 }
 
 /**
- * Lazily compiled prepared statements for the `users` table.
- * Re-prepares automatically if tests swap to a new SQLite database connection.
+ * Finds a user by primary key `id`. Returns null if not found.
  */
-let cachedDb: Database.Database | null = null;
-let selectByIdStmt: Database.Statement<[string], UserRow> | null = null;
-let selectByEmailStmt: Database.Statement<[string], UserRow> | null = null;
-let insertUserStmt: Database.Statement<[string, string, string, string, UserRole, string]> | null =
-  null;
-let promoteAdminStmt: Database.Statement<[string, string, string]> | null = null;
-
-function getStatements() {
-  const db = getDb();
-  if (
-    cachedDb !== db ||
-    !selectByIdStmt ||
-    !selectByEmailStmt ||
-    !insertUserStmt ||
-    !promoteAdminStmt
-  ) {
-    cachedDb = db;
-    selectByIdStmt = db.prepare<[string], UserRow>(
-      'SELECT id, email, password_hash, name, role, created_at FROM users WHERE id = ?',
-    );
-    selectByEmailStmt = db.prepare<[string], UserRow>(
-      'SELECT id, email, password_hash, name, role, created_at FROM users WHERE LOWER(TRIM(email)) = ?',
-    );
-    insertUserStmt = db.prepare<[string, string, string, string, UserRole, string]>(
-      'INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    );
-    promoteAdminStmt = db.prepare<[string, string, string]>(
-      "UPDATE users SET email = ?, role = 'admin', password_hash = ? WHERE LOWER(TRIM(email)) = ?",
-    );
-  }
-  return { selectByIdStmt, selectByEmailStmt, insertUserStmt, promoteAdminStmt };
-}
-
-export function findUserById(id: string): InternalUserRecord | null {
-  const { selectByIdStmt } = getStatements();
-  const row = selectByIdStmt.get(id);
+export async function findUserById(id: string): Promise<InternalUserRecord | null> {
+  const result = await query<UserRow>(
+    `SELECT id, email, password_hash, name, role, created_at
+     FROM users
+     WHERE id = $1`,
+    [id],
+  );
+  const row = result.rows[0];
   return row ? mapRowToInternal(row) : null;
 }
 
-export function findUserByEmail(email: string): InternalUserRecord | null {
+/**
+ * Finds a user by email (trimmed and lowercased to match auth normalization rules).
+ */
+export async function findUserByEmail(email: string): Promise<InternalUserRecord | null> {
   const normalized = email.trim().toLowerCase();
-  const { selectByEmailStmt } = getStatements();
-  const row = selectByEmailStmt.get(normalized);
+  const result = await query<UserRow>(
+    `SELECT id, email, password_hash, name, role, created_at
+     FROM users
+     WHERE LOWER(TRIM(email)) = $1`,
+    [normalized],
+  );
+  const row = result.rows[0];
   return row ? mapRowToInternal(row) : null;
 }
 
@@ -96,19 +74,23 @@ export function findUserByEmail(email: string): InternalUserRecord | null {
  * Inserts a new user with a lowercase email and pre-hashed password.
  * Signup routes always pass `role = 'fan'`. Only the startup seeder passes `'admin'`.
  */
-export function createUser(input: {
+export async function createUser(input: {
   email: string;
   passwordHash: string;
   name: string;
   role: UserRole;
-}): InternalUserRecord {
-  const { insertUserStmt } = getStatements();
+}): Promise<InternalUserRecord> {
   const id = crypto.randomUUID();
   const email = input.email.trim().toLowerCase();
   const name = input.name.trim();
   const createdAt = new Date().toISOString();
 
-  insertUserStmt.run(id, email, input.passwordHash, name, input.role, createdAt);
+  await query(
+    `INSERT INTO users (id, email, password_hash, name, role, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [id, email, input.passwordHash, name, input.role, createdAt],
+  );
+
   return {
     id,
     email,
@@ -122,8 +104,15 @@ export function createUser(input: {
 /**
  * Ensures the seeded admin email is normalized, has role `'admin'`, and uses the current password hash.
  */
-export function ensureAdminRoleAndPassword(email: string, passwordHash: string): void {
+export async function ensureAdminRoleAndPassword(
+  email: string,
+  passwordHash: string,
+): Promise<void> {
   const normalized = email.trim().toLowerCase();
-  const { promoteAdminStmt } = getStatements();
-  promoteAdminStmt.run(normalized, passwordHash, normalized);
+  await query(
+    `UPDATE users
+     SET email = $1, role = 'admin', password_hash = $2
+     WHERE LOWER(TRIM(email)) = $3`,
+    [normalized, passwordHash, normalized],
+  );
 }

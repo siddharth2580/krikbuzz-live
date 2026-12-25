@@ -62,6 +62,18 @@ export interface LeaderboardResponse {
   leaderboard: LeaderboardEntry[];
 }
 
+export interface ChatMessage {
+  id: string;
+  userId: string;
+  name: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface ChatHistoryResponse {
+  messages: ChatMessage[];
+}
+
 export interface PublicUser {
   id: string;
   email: string;
@@ -157,5 +169,7 @@ export type WsServerMessage =
       points: number;
       status: Exclude<PredictionStatus, 'pending'>;
     }
+  | { type: 'chat'; message: ChatMessage }
+  | { type: 'chat:history'; messages: ChatMessage[] }
   | { type: 'pong'; timestamp: string }
   | { type: 'error'; message: string };

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from './connection.ts';
+import { query, withTransaction } from './connection.ts';
 import type {
   LeaderboardEntry,
   PredictionBucket,
@@ -30,11 +30,11 @@ interface PendingPredictionRow {
 }
 
 interface LeaderboardRow {
-  userId: string;
+  user_id: string;
   name: string;
-  points: number;
-  predictionsCount: number;
-  correctCount: number;
+  points: string | number;
+  predictions_count: string | number;
+  correct_count: string | number;
 }
 
 function mapRow(row: PredictionRow): PredictionRecord {
@@ -42,22 +42,22 @@ function mapRow(row: PredictionRow): PredictionRecord {
     id: row.id,
     userId: row.user_id,
     matchId: row.match_id,
-    matchNumber: row.match_number,
-    innings: row.innings === 2 ? 2 : 1,
-    over: row.over_number,
+    matchNumber: Number(row.match_number),
+    innings: Number(row.innings) === 2 ? 2 : 1,
+    over: Number(row.over_number),
     bucket: row.bucket,
     status: row.status,
-    points: row.points,
+    points: Number(row.points),
     createdAt: row.created_at,
   };
 }
 
 /**
- * Inserts a new pending prediction using parameterized SQL.
- * SQLite's UNIQUE(user_id, match_id, match_number, innings, over_number) constraint
+ * Inserts a new pending prediction using parameterized SQL (`$1..$8`).
+ * PostgreSQL's `UNIQUE(user_id, match_id, match_number, innings, over_number)` constraint
  * guarantees at most one prediction per fan per over even under concurrent requests.
  */
-export function createPrediction(params: {
+export async function createPrediction(params: {
   userId: string;
   matchId: string;
   matchNumber: number;
@@ -66,24 +66,24 @@ export function createPrediction(params: {
   over: number;
   bucket: PredictionBucket;
   createdAt?: string;
-}): PredictionRecord {
-  const db = getDb();
+}): Promise<PredictionRecord> {
   const id = crypto.randomUUID();
   const createdAt = params.createdAt ?? new Date().toISOString();
 
-  db.prepare(`
-    INSERT INTO predictions (
-      id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)
-  `).run(
-    id,
-    params.userId,
-    params.matchId,
-    params.matchNumber,
-    params.innings,
-    params.over,
-    params.bucket,
-    createdAt,
+  await query(
+    `INSERT INTO predictions (
+       id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 0, $8)`,
+    [
+      id,
+      params.userId,
+      params.matchId,
+      params.matchNumber,
+      params.innings,
+      params.over,
+      params.bucket,
+      createdAt,
+    ],
   );
 
   return {
@@ -104,75 +104,72 @@ export function createPrediction(params: {
  * Returns all predictions placed by a specific user for the current match instance,
  * newest over first so the UI highlights the current/latest outcome cleanly.
  */
-export function getUserPredictions(
+export async function getUserPredictions(
   userId: string,
   matchId: string,
   matchNumber: number,
-): PredictionRecord[] {
-  const db = getDb();
-  const rows = db
-    .prepare<[string, string, number], PredictionRow>(`
-      SELECT
-        id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at
-      FROM predictions
-      WHERE user_id = ? AND match_id = ? AND match_number = ?
-      ORDER BY innings DESC, over_number DESC, created_at DESC
-    `)
-    .all(userId, matchId, matchNumber);
+): Promise<PredictionRecord[]> {
+  const result = await query<PredictionRow>(
+    `SELECT
+       id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at
+     FROM predictions
+     WHERE user_id = $1 AND match_id = $2 AND match_number = $3
+     ORDER BY innings DESC, over_number DESC, created_at DESC`,
+    [userId, matchId, matchNumber],
+  );
 
-  return rows.map(mapRow);
+  return result.rows.map(mapRow);
 }
 
 /**
- * Scores every `pending` prediction for a completed over inside a single atomic SQLite transaction.
+ * Scores every `pending` prediction for a completed over inside a single atomic
+ * PostgreSQL transaction (`BEGIN` / `COMMIT` / `ROLLBACK` on a dedicated `PoolClient`).
  *
  * Guarantees:
- * - Only rows with `status = 'pending'` are updated, so calling this twice for the same over
- *   is completely idempotent and never double-scores.
+ * - `FOR UPDATE` row locking prevents two concurrent scoring calls from double-scoring.
+ * - Only rows with `status = 'pending'` are updated, so re-running is a strict no-op.
  * - Uses total runs INCLUDING extras (wides, no-balls, byes) to pick the winning bucket.
  * - Exact bucket = 10 pts (`won`), adjacent bucket = 3 pts (`near`), otherwise 0 pts (`lost`).
  */
-export function scoreOverPredictionsTransaction(
+export async function scoreOverPredictionsTransaction(
   matchId: string,
   matchNumber: number,
   innings: 1 | 2,
   overNumber: number,
   actualTotalRuns: number,
-): ScoredPredictionEvent[] {
-  const db = getDb();
+): Promise<ScoredPredictionEvent[]> {
   const actualBucket = getRunsBucket(actualTotalRuns);
 
-  const runScoring = db.transaction((): ScoredPredictionEvent[] => {
-    const pendingRows = db
-      .prepare<[string, number, number, number], PendingPredictionRow>(`
-        SELECT id, user_id, bucket, over_number
-        FROM predictions
-        WHERE match_id = ?
-          AND match_number = ?
-          AND innings = ?
-          AND over_number = ?
-          AND status = 'pending'
-      `)
-      .all(matchId, matchNumber, innings, overNumber);
+  return withTransaction(async (client) => {
+    const pendingResult = await client.query<PendingPredictionRow>(
+      `SELECT id, user_id, bucket, over_number
+       FROM predictions
+       WHERE match_id = $1
+         AND match_number = $2
+         AND innings = $3
+         AND over_number = $4
+         AND status = 'pending'
+       FOR UPDATE`,
+      [matchId, matchNumber, innings, overNumber],
+    );
 
-    if (pendingRows.length === 0) {
+    if (pendingResult.rows.length === 0) {
       return [];
     }
 
-    const updateStmt = db.prepare(`
-      UPDATE predictions
-      SET status = ?, points = ?
-      WHERE id = ? AND status = 'pending'
-    `);
-
     const results: ScoredPredictionEvent[] = [];
-    for (const row of pendingRows) {
+    for (const row of pendingResult.rows) {
       const { status, points } = evaluatePrediction(row.bucket, actualBucket);
-      const info = updateStmt.run(status, points, row.id);
-      if (info.changes > 0) {
+      const updateResult = await client.query(
+        `UPDATE predictions
+         SET status = $1, points = $2
+         WHERE id = $3 AND status = 'pending'`,
+        [status, points, row.id],
+      );
+      if (updateResult.rowCount && updateResult.rowCount > 0) {
         results.push({
           userId: row.user_id,
-          over: row.over_number,
+          over: Number(row.over_number),
           points,
           status,
         });
@@ -180,8 +177,6 @@ export function scoreOverPredictionsTransaction(
     }
     return results;
   });
-
-  return runScoring();
 }
 
 /**
@@ -189,65 +184,59 @@ export function scoreOverPredictionsTransaction(
  *
  * Tie-break order:
  * 1. Total points DESC
- * 2. Exact correct predictions (`correctCount`) DESC
+ * 2. Exact correct predictions (`correct_count`) DESC
  * 3. Earlier first prediction timestamp (`MIN(created_at)`) ASC
  *
  * Privacy guarantee: NEVER selects or returns `email` or `password_hash`.
- * Scope:
- * - `'match'`: current match instance (`match_id` + `match_number`)
- * - `'all'`: cumulative totals across all looping instances of `match_id`
+ * Note: PostgreSQL returns `SUM`/`COUNT` as strings, so every numeric aggregate is cast with `Number(...)`.
  */
-export function getLeaderboard(
+export async function getLeaderboard(
   matchId: string,
   matchNumber: number,
   scope: 'match' | 'all' = 'match',
-): LeaderboardEntry[] {
-  const db = getDb();
-
-  const rows =
+): Promise<LeaderboardEntry[]> {
+  const result =
     scope === 'all'
-      ? db
-          .prepare<[string], LeaderboardRow>(`
-            SELECT
-              p.user_id AS userId,
-              u.name AS name,
-              COALESCE(SUM(p.points), 0) AS points,
-              COUNT(p.id) AS predictionsCount,
-              SUM(CASE WHEN p.status = 'won' THEN 1 ELSE 0 END) AS correctCount
-            FROM predictions p
-            INNER JOIN users u ON u.id = p.user_id
-            WHERE p.match_id = ?
-              AND p.status != 'pending'
-            GROUP BY p.user_id, u.name
-            ORDER BY points DESC, correctCount DESC, MIN(p.created_at) ASC
-            LIMIT 20
-          `)
-          .all(matchId)
-      : db
-          .prepare<[string, number], LeaderboardRow>(`
-            SELECT
-              p.user_id AS userId,
-              u.name AS name,
-              COALESCE(SUM(p.points), 0) AS points,
-              COUNT(p.id) AS predictionsCount,
-              SUM(CASE WHEN p.status = 'won' THEN 1 ELSE 0 END) AS correctCount
-            FROM predictions p
-            INNER JOIN users u ON u.id = p.user_id
-            WHERE p.match_id = ?
-              AND p.match_number = ?
-              AND p.status != 'pending'
-            GROUP BY p.user_id, u.name
-            ORDER BY points DESC, correctCount DESC, MIN(p.created_at) ASC
-            LIMIT 20
-          `)
-          .all(matchId, matchNumber);
+      ? await query<LeaderboardRow>(
+          `SELECT
+             p.user_id AS user_id,
+             u.name AS name,
+             COALESCE(SUM(p.points), 0) AS points,
+             COUNT(p.id) AS predictions_count,
+             SUM(CASE WHEN p.status = 'won' THEN 1 ELSE 0 END) AS correct_count
+           FROM predictions p
+           INNER JOIN users u ON u.id = p.user_id
+           WHERE p.match_id = $1
+             AND p.status <> 'pending'
+           GROUP BY p.user_id, u.name
+           ORDER BY points DESC, correct_count DESC, MIN(p.created_at) ASC
+           LIMIT 20`,
+          [matchId],
+        )
+      : await query<LeaderboardRow>(
+          `SELECT
+             p.user_id AS user_id,
+             u.name AS name,
+             COALESCE(SUM(p.points), 0) AS points,
+             COUNT(p.id) AS predictions_count,
+             SUM(CASE WHEN p.status = 'won' THEN 1 ELSE 0 END) AS correct_count
+           FROM predictions p
+           INNER JOIN users u ON u.id = p.user_id
+           WHERE p.match_id = $1
+             AND p.match_number = $2
+             AND p.status <> 'pending'
+           GROUP BY p.user_id, u.name
+           ORDER BY points DESC, correct_count DESC, MIN(p.created_at) ASC
+           LIMIT 20`,
+          [matchId, matchNumber],
+        );
 
-  return rows.map((row, index) => ({
+  return result.rows.map((row, index) => ({
     rank: index + 1,
-    userId: row.userId,
+    userId: row.user_id,
     name: row.name,
     points: Number(row.points),
-    predictionsCount: Number(row.predictionsCount),
-    correctCount: Number(row.correctCount),
+    predictionsCount: Number(row.predictions_count),
+    correctCount: Number(row.correct_count),
   }));
 }

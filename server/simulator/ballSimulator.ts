@@ -143,7 +143,7 @@ function buildMatchResult(record: InternalMatchRecord): string {
 /**
  * Switches the match from 1st innings to 2nd innings chase mode.
  */
-function startSecondInnings(record: InternalMatchRecord): void {
+async function startSecondInnings(record: InternalMatchRecord): Promise<void> {
   const firstInningsScore = record.score;
   record.firstInnings = {
     teamCode: record.battingTeam.code,
@@ -174,7 +174,7 @@ function startSecondInnings(record: InternalMatchRecord): void {
   record.status = 'live';
 
   const message = `Innings break complete. ${record.battingTeam.name} need ${record.target} runs in ${record.totalOvers} overs.`;
-  matchStore.notifyInningsChange(record, message);
+  await matchStore.notifyInningsChange(record, message);
 }
 
 /**
@@ -184,17 +184,19 @@ function startSecondInnings(record: InternalMatchRecord): void {
 class BallSimulator {
   private timer: NodeJS.Timeout | null = null;
   private isRunning = false;
+  private isStepping = false;
 
   /**
-   * Seeds the demo match in the in-memory store and starts generating balls.
+   * Restores the demo match (and its last 500 balls) from PostgreSQL when available,
+   * otherwise starts a fresh demo match, then begins the interval timer.
    */
-  public start(): void {
+  public async start(): Promise<void> {
     if (this.isRunning) return;
 
     if (!matchStore.getRecord(config.demoMatchId)) {
-      const restored = this.tryRestoreDemoMatch();
+      const restored = await this.tryRestoreDemoMatch();
       if (restored) {
-        matchStore.setMatch(restored);
+        await matchStore.setMatch(restored);
         console.log(
           `[simulator] Restored match "${restored.id}" (#${restored.matchNumber}, ${restored.score}/${restored.wickets} in ${formatOvers(restored.legalBalls)} ov, ${restored.balls.length} balls loaded).`,
         );
@@ -206,14 +208,14 @@ class BallSimulator {
           DEMO_VENUE,
           1,
         );
-        matchStore.setMatch(initialRecord);
+        await matchStore.setMatch(initialRecord);
         console.log(`[simulator] Starting fresh demo match "${config.demoMatchId}".`);
       }
     }
 
     this.isRunning = true;
     this.timer = setInterval(() => {
-      this.stepDemoMatch();
+      void this.stepDemoMatch();
     }, config.demoBallIntervalMs);
 
     console.log(
@@ -241,30 +243,30 @@ class BallSimulator {
   }
 
   /**
-   * Attempts to restore the demo match state and its last 500 balls from SQLite.
+   * Attempts to restore the demo match state and its last 500 balls from PostgreSQL.
    * Returns null if no match has been saved yet or if loading fails for any reason,
    * so the simulator cleanly falls back to starting a fresh match.
    */
-  private tryRestoreDemoMatch(): InternalMatchRecord | null {
+  private async tryRestoreDemoMatch(): Promise<InternalMatchRecord | null> {
     try {
-      const saved = loadMatchRecord(config.demoMatchId);
+      const saved = await loadMatchRecord(config.demoMatchId);
       if (!saved) {
         return null;
       }
 
-      const balls = getLastBallsChronological(config.demoMatchId, config.restoreBallLimit);
-      const maxDbSequence = getMaxBallSequence(config.demoMatchId);
+      const balls = await getLastBallsChronological(config.demoMatchId, config.restoreBallLimit);
+      const maxDbSequence = await getMaxBallSequence(config.demoMatchId);
 
       return {
         ...saved,
-        // Ensure the next ball sequence is strictly greater than any row already in SQLite.
+        // Ensure the next ball sequence is strictly greater than any row already in PostgreSQL.
         ballSequence: Math.max(saved.ballSequence, maxDbSequence),
         balls,
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.warn(
-        `[simulator] Failed to restore match "${config.demoMatchId}" from SQLite (${message}). Starting fresh.`,
+        `[simulator] Failed to restore match "${config.demoMatchId}" from PostgreSQL (${message}). Starting fresh.`,
       );
       return null;
     }
@@ -276,14 +278,14 @@ class BallSimulator {
    * An optional `outcomeOverride` lets automated tests verify extras and exact over scoring
    * through the real simulator path without exposing any override over HTTP.
    */
-  public triggerNextBall(
+  public async triggerNextBall(
     matchId: string = config.demoMatchId,
     outcomeOverride?: DeliveryOutcome,
-  ): {
+  ): Promise<{
     ball: BallEvent;
     state: ReturnType<typeof matchStore.getMatchState>;
-  } | null {
-    const result = this.stepMatch(matchId, outcomeOverride);
+  } | null> {
+    const result = await this.stepMatch(matchId, outcomeOverride);
     if (!result) return null;
     return {
       ball: result,
@@ -293,9 +295,11 @@ class BallSimulator {
 
   /**
    * Immediately replaces a match with a fresh match #N+1 while keeping `ballSequence`
-   * strictly monotonic so SQLite replay and `since` cursors never collide.
+   * strictly monotonic so PostgreSQL replay and `since` cursors never collide.
    */
-  public forceResetMatch(matchId: string = config.demoMatchId): ReturnType<typeof matchStore.getMatchState> {
+  public async forceResetMatch(
+    matchId: string = config.demoMatchId,
+  ): Promise<ReturnType<typeof matchStore.getMatchState>> {
     const record = matchStore.getRecord(matchId);
     if (!record) return null;
 
@@ -315,14 +319,26 @@ class BallSimulator {
   }
 
   /**
-   * Advances the demo match by exactly one delivery, automatically switching
-   * innings or starting a fresh match when the current one ends.
+   * Advances the demo match by exactly one delivery, guarded so overlapping timer
+   * ticks never race if a PostgreSQL round-trip takes longer than the interval.
    */
-  private stepDemoMatch(): void {
-    this.stepMatch(config.demoMatchId);
+  private async stepDemoMatch(): Promise<void> {
+    if (this.isStepping) return;
+    this.isStepping = true;
+    try {
+      await this.stepMatch(config.demoMatchId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('[simulator] Unexpected error during demo match tick:', message);
+    } finally {
+      this.isStepping = false;
+    }
   }
 
-  private stepMatch(matchId: string, outcomeOverride?: DeliveryOutcome): BallEvent | null {
+  private async stepMatch(
+    matchId: string,
+    outcomeOverride?: DeliveryOutcome,
+  ): Promise<BallEvent | null> {
     const record = matchStore.getRecord(matchId);
     if (!record) return null;
 
@@ -405,7 +421,7 @@ class BallSimulator {
     };
 
     // Live ball is persisted and broadcast FIRST so prediction scoring never delays the feed.
-    matchStore.recordBall(record, ball);
+    await matchStore.recordBall(record, ball);
 
     // 6. Score predictions only once all 6 legal balls of the over are complete.
     //    Extras (wides/no-balls) do NOT increment `legalBalls`, so they never end an over early,
@@ -419,7 +435,7 @@ class BallSimulator {
           completedInnings,
           over,
         );
-        const scoredResults = scoreOverPredictionsTransaction(
+        const scoredResults = await scoreOverPredictionsTransaction(
           record.id,
           completedMatchNumber,
           completedInnings,
@@ -430,7 +446,7 @@ class BallSimulator {
           for (const result of scoredResults) {
             matchStore.emitPredictionResult(record.id, result);
           }
-          const leaderboard = getLeaderboard(record.id, completedMatchNumber, 'match');
+          const leaderboard = await getLeaderboard(record.id, completedMatchNumber, 'match');
           matchStore.emitLeaderboardUpdate(record.id, leaderboard);
         }
       } catch (err) {
@@ -459,7 +475,7 @@ class BallSimulator {
 
     if (isInningsFinished) {
       if (record.innings === 1) {
-        startSecondInnings(record);
+        await startSecondInnings(record);
       } else {
         const result = buildMatchResult(record);
         const nextMatchNumber = record.matchNumber + 1;
@@ -476,7 +492,7 @@ class BallSimulator {
           // Keep ball sequence strictly increasing across matches so DB history pagination never collides.
           record.ballSequence,
         );
-        matchStore.resetMatch(freshMatch, result);
+        await matchStore.resetMatch(freshMatch, result);
         console.log(`[simulator] Match ended (${result}). Auto-starting match #${nextMatchNumber}.`);
       }
       return ball;
@@ -490,7 +506,7 @@ class BallSimulator {
 
     // Persist striker/non-striker and bowler changes so restarts resume on the exact next ball.
     if (stateMutatedAfterBall) {
-      matchStore.persistMatch(record);
+      await matchStore.persistMatch(record);
     }
 
     return ball;

@@ -3,6 +3,7 @@ import { LogOut, Menu, User, X } from 'lucide-react';
 import { ApiTesterPage } from './components/ApiTesterPage.tsx';
 import { BallFeed } from './components/BallFeed.tsx';
 import { ConnectionStatus } from './components/ConnectionStatus.tsx';
+import { FanChatCard } from './components/FanChatCard.tsx';
 import { Footer, type AppRoute } from './components/Footer.tsx';
 import { LeaderboardCard } from './components/LeaderboardCard.tsx';
 import { PredictCard } from './components/PredictCard.tsx';
@@ -35,6 +36,8 @@ function MatchCentrePage({
     liveLeaderboard,
     leaderboardVersion,
     lastPredictionResult,
+    chatMessages,
+    hasChatHistory,
     connectionState,
     reconnectAttempt,
     errorMessage,
@@ -99,6 +102,12 @@ function MatchCentrePage({
             matchNumber={matchState?.matchNumber ?? null}
             liveLeaderboard={liveLeaderboard}
             leaderboardVersion={leaderboardVersion}
+          />
+          <FanChatCard
+            matchId={DEMO_MATCH_ID}
+            wsMessages={chatMessages}
+            hasWsHistory={hasChatHistory}
+            onNavigateLogin={onNavigateLogin}
           />
         </div>
       </div>
@@ -196,7 +205,7 @@ function AppShell() {
   }, [route, scrollToHash]);
 
   const navigate =
-    (target: AppRoute | '/#predict' | '/#leaderboard') =>
+    (target: AppRoute | '/#predict' | '/#leaderboard' | '/#chat') =>
     (event: MouseEvent<HTMLAnchorElement>) => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();

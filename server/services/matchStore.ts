@@ -5,6 +5,7 @@ import type {
   BallEvent,
   BatsmanState,
   BowlerState,
+  ChatMessage,
   InningsSummary,
   LeaderboardEntry,
   MatchState,
@@ -56,7 +57,8 @@ export type MatchEventListener =
   | { type: 'innings:change'; matchId: string; message: string; state: MatchState }
   | { type: 'match:reset'; matchId: string; previousResult: string; state: MatchState }
   | { type: 'leaderboard:update'; matchId: string; leaderboard: LeaderboardEntry[] }
-  | { type: 'prediction:result'; matchId: string; result: ScoredPredictionEvent };
+  | { type: 'prediction:result'; matchId: string; result: ScoredPredictionEvent }
+  | { type: 'chat:message'; matchId: string; message: ChatMessage };
 
 type ListenerFn = (event: MatchEventListener) => void;
 
@@ -148,6 +150,8 @@ export function createMatchRecord(
 class MatchStore {
   private readonly matches = new Map<string, InternalMatchRecord>();
   private readonly listeners = new Set<ListenerFn>();
+  /** Per-match promise queue so DB writes always execute in strict order (match upsert before ball insert). */
+  private readonly writeQueues = new Map<string, Promise<void>>();
 
   /**
    * Registers a callback (used by the WebSocket hub) to receive real-time events.
@@ -167,24 +171,37 @@ class MatchStore {
   }
 
   /**
-   * Inserts or replaces a match record in memory and persists it to SQLite.
+   * Serializes asynchronous PostgreSQL writes for a given match ID so foreign keys
+   * and state snapshots never race or finish out of order.
    */
-  public setMatch(record: InternalMatchRecord): void {
-    this.matches.set(record.id, record);
-    this.persistMatch(record);
+  private enqueueWrite(matchId: string, task: () => Promise<void>): Promise<void> {
+    const previous = this.writeQueues.get(matchId) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    this.writeQueues.set(matchId, next);
+    return next;
   }
 
   /**
-   * Safely persists the current match snapshot to SQLite.
-   * Errors are logged rather than thrown so transient disk glitches never stop the live loop.
+   * Inserts or replaces a match record in memory and persists it to PostgreSQL.
    */
-  public persistMatch(record: InternalMatchRecord): void {
-    try {
-      upsertMatch(record);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`[store] Failed to persist match "${record.id}":`, message);
-    }
+  public async setMatch(record: InternalMatchRecord): Promise<void> {
+    this.matches.set(record.id, record);
+    await this.persistMatch(record);
+  }
+
+  /**
+   * Safely persists the current match snapshot to PostgreSQL.
+   * Errors are logged rather than thrown so transient glitches never stop the live loop.
+   */
+  public async persistMatch(record: InternalMatchRecord): Promise<void> {
+    await this.enqueueWrite(record.id, async () => {
+      try {
+        await upsertMatch(record);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[store] Failed to persist match "${record.id}":`, message);
+      }
+    });
   }
 
   /**
@@ -251,12 +268,13 @@ class MatchStore {
   }
 
   /**
-   * Appends a ball to the bounded in-memory history and emits a `ball:new` event.
+   * Appends a ball to bounded in-memory history, persists it to PostgreSQL
+   * (after upserting the parent match row), and emits a `ball:new` event.
    */
-  public recordBall(record: InternalMatchRecord, ball: BallEvent): MatchState {
+  public async recordBall(record: InternalMatchRecord, ball: BallEvent): Promise<MatchState> {
     record.balls.push(ball);
 
-    // Keep memory usage bounded while preserving up to restoreBallLimit balls loaded from SQLite.
+    // Keep memory usage bounded while preserving up to restoreBallLimit balls loaded from PostgreSQL.
     const memoryCap = Math.max(config.maxBallHistory, config.restoreBallLimit);
     if (record.balls.length > memoryCap) {
       record.balls.splice(0, record.balls.length - memoryCap);
@@ -264,14 +282,22 @@ class MatchStore {
 
     record.updatedAt = ball.timestamp;
 
-    // Persist the match row before inserting the ball so the foreign key always exists.
-    this.persistMatch(record);
-    try {
-      insertBall(ball);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`[store] Failed to persist ball "${ball.id}":`, message);
-    }
+    // Persist the match row BEFORE inserting the ball so the foreign key always exists.
+    await this.enqueueWrite(record.id, async () => {
+      try {
+        await upsertMatch(record);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[store] Failed to persist match "${record.id}":`, message);
+        return;
+      }
+      try {
+        await insertBall(ball);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[store] Failed to persist ball "${ball.id}":`, message);
+      }
+    });
 
     const state = this.toPublicState(record);
     this.emit({ type: 'ball:new', matchId: record.id, ball, state });
@@ -281,9 +307,9 @@ class MatchStore {
   /**
    * Notifies listeners that the match transitioned from innings 1 to innings 2.
    */
-  public notifyInningsChange(record: InternalMatchRecord, message: string): MatchState {
+  public async notifyInningsChange(record: InternalMatchRecord, message: string): Promise<MatchState> {
     record.updatedAt = new Date().toISOString();
-    this.persistMatch(record);
+    await this.persistMatch(record);
     const state = this.toPublicState(record);
     this.emit({ type: 'innings:change', matchId: record.id, message, state });
     return state;
@@ -292,12 +318,12 @@ class MatchStore {
   /**
    * Replaces a finished match with a fresh one and emits a `match:reset` event.
    */
-  public resetMatch(
+  public async resetMatch(
     nextRecord: InternalMatchRecord,
     previousResult: string,
-  ): MatchState {
+  ): Promise<MatchState> {
     this.matches.set(nextRecord.id, nextRecord);
-    this.persistMatch(nextRecord);
+    await this.persistMatch(nextRecord);
     const state = this.toPublicState(nextRecord);
     this.emit({
       type: 'match:reset',
@@ -320,6 +346,16 @@ class MatchStore {
    */
   public emitPredictionResult(matchId: string, result: ScoredPredictionEvent): void {
     this.emit({ type: 'prediction:result', matchId, result });
+  }
+
+  /**
+   * Broadcasts a moderated chat message asynchronously via `setImmediate`
+   * so chat fan-out never delays or blocks the live ball broadcast pipeline.
+   */
+  public emitChatMessage(matchId: string, message: ChatMessage): void {
+    setImmediate(() => {
+      this.emit({ type: 'chat:message', matchId, message });
+    });
   }
 
   public getMatchCount(): number {

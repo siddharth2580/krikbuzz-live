@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { Router } from 'express';
 import { config } from '../config.ts';
+import { isUniqueViolation } from '../db/connection.ts';
 import { createUser, findUserByEmail, findUserById, toPublicUser } from '../db/usersRepo.ts';
 import { requireAuth, signAuthToken } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
@@ -67,7 +68,7 @@ authRouter.post('/auth/signup', signupRateLimit, async (req, res) => {
   }
 
   try {
-    const existing = findUserByEmail(rawEmail);
+    const existing = await findUserByEmail(rawEmail);
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists.' });
       return;
@@ -75,7 +76,7 @@ authRouter.post('/auth/signup', signupRateLimit, async (req, res) => {
 
     const passwordHash = await bcrypt.hash(rawPassword, config.bcryptSaltRounds);
     // Role is hardcoded to 'fan' so clients can never self-elevate to 'admin'.
-    const created = createUser({
+    const created = await createUser({
       email: rawEmail,
       passwordHash,
       name: rawName,
@@ -86,8 +87,7 @@ authRouter.post('/auth/signup', signupRateLimit, async (req, res) => {
     const token = signAuthToken(user);
     res.status(201).json({ token, user });
   } catch (err) {
-    const sqliteErr = err as { code?: string };
-    if (sqliteErr?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+    if (isUniqueViolation(err)) {
       res.status(409).json({ error: 'An account with this email already exists.' });
       return;
     }
@@ -119,7 +119,7 @@ authRouter.post('/auth/login', loginRateLimit, async (req, res) => {
   }
 
   try {
-    const account = findUserByEmail(rawEmail);
+    const account = await findUserByEmail(rawEmail);
     const hashToCompare = account?.passwordHash || DUMMY_PASSWORD_HASH;
     const isMatch = await bcrypt.compare(rawPassword, hashToCompare);
 
@@ -142,11 +142,17 @@ authRouter.post('/auth/login', loginRateLimit, async (req, res) => {
  * GET /api/auth/me
  * Protected route used by the frontend on page load to restore the current user session.
  */
-authRouter.get('/auth/me', requireAuth, (req, res) => {
-  const account = req.user ? findUserById(req.user.id) : null;
-  if (!account) {
-    res.status(401).json({ error: 'Invalid or expired token.' });
-    return;
+authRouter.get('/auth/me', requireAuth, async (req, res) => {
+  try {
+    const account = req.user ? await findUserById(req.user.id) : null;
+    if (!account) {
+      res.status(401).json({ error: 'Invalid or expired token.' });
+      return;
+    }
+    res.json({ user: toPublicUser(account) });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[auth] Failed to load profile:', message);
+    res.status(500).json({ error: 'Failed to load profile.' });
   }
-  res.json({ user: toPublicUser(account) });
 });

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { attachFinalErrorHandlers, createApiApp } from './app.ts';
 import { config } from './config.ts';
-import { closeDb } from './db/connection.ts';
+import { assertDatabaseUrl, closeDb } from './db/connection.ts';
 import { runMigrations } from './db/migrations.ts';
 import { seedAdminUser } from './db/seedAdmin.ts';
 import { wsHub } from './services/wsHub.ts';
@@ -44,17 +44,20 @@ async function attachFrontend(): Promise<void> {
   });
 }
 
+// Fail fast at startup if DATABASE_URL is missing (never logs the URL or password).
+assertDatabaseUrl();
+
 await attachFrontend();
 attachFinalErrorHandlers(app);
 
-// Run SQLite migrations and optionally seed the admin user before accepting requests.
-runMigrations();
-seedAdminUser();
+// Run PostgreSQL migrations and optionally seed the admin user before accepting requests.
+await runMigrations();
+await seedAdminUser();
 
 // Create an explicit HTTP server so Express and `ws` share the exact same port.
 const server = http.createServer(app);
 wsHub.attach(server);
-ballSimulator.start();
+await ballSimulator.start();
 
 server.listen(config.port, '0.0.0.0', () => {
   console.log(
@@ -62,20 +65,18 @@ server.listen(config.port, '0.0.0.0', () => {
   );
 });
 
-// Graceful shutdown ensures intervals, WebSocket clients, and SQLite WAL close cleanly.
+// Graceful shutdown ensures intervals, WebSocket clients, and the PostgreSQL pool close cleanly.
 function shutdown(signal: string): void {
   console.log(`[server] Received ${signal}, shutting down gracefully...`);
   ballSimulator.stop();
   wsHub.close();
   server.close(() => {
-    closeDb();
-    process.exit(0);
+    void closeDb().finally(() => process.exit(0));
   });
 
   // Safety timeout in case a keep-alive socket refuses to close.
   setTimeout(() => {
-    closeDb();
-    process.exit(0);
+    void closeDb().finally(() => process.exit(0));
   }, 5000).unref();
 }
 

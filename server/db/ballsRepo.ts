@@ -1,8 +1,7 @@
-import type Database from 'better-sqlite3';
 import type { BallEvent, ExtraType, WicketType } from '../types.ts';
-import { getDb } from './connection.ts';
+import { query } from './connection.ts';
 
-/** Raw row shape returned from the `balls` table in SQLite. */
+/** Raw row shape returned from the `balls` table in PostgreSQL. */
 interface BallRow {
   id: string;
   match_id: string;
@@ -25,26 +24,29 @@ interface BallRow {
 }
 
 /**
- * Converts a SQLite row back into the public `BallEvent` shape used by REST & WebSocket APIs.
+ * Converts a PostgreSQL row back into the public `BallEvent` shape used by REST & WebSocket APIs.
  */
 function mapBallRow(row: BallRow): BallEvent {
+  const seq = Number(row.sequence);
+  const over = Number(row.over);
+  const ballInOver = Number(row.ball_in_over);
   return {
     id: row.id,
-    seq: row.sequence,
-    sequence: row.sequence,
+    seq,
+    sequence: seq,
     matchId: row.match_id,
-    innings: (row.innings === 2 ? 2 : 1) as 1 | 2,
-    over: row.over,
-    ballInOver: row.ball_in_over,
-    overLabel: `${row.over}.${row.ball_in_over}`,
+    innings: (Number(row.innings) === 2 ? 2 : 1) as 1 | 2,
+    over,
+    ballInOver,
+    overLabel: `${over}.${ballInOver}`,
     batsman: row.batsman,
     bowler: row.bowler,
-    runs: row.runs,
+    runs: Number(row.runs),
     extras: row.extras as ExtraType,
-    extraRuns: row.extra_runs,
-    totalRuns: row.total_runs,
-    isLegalDelivery: Boolean(row.is_legal),
-    isWicket: Boolean(row.is_wicket),
+    extraRuns: Number(row.extra_runs),
+    totalRuns: Number(row.total_runs),
+    isLegalDelivery: Boolean(Number(row.is_legal)),
+    isWicket: Boolean(Number(row.is_wicket)),
     wicketType: row.wicket_type as WicketType | null,
     dismissedBatsman: row.dismissed_batsman,
     commentary: row.commentary,
@@ -53,129 +55,42 @@ function mapBallRow(row: BallRow): BallEvent {
 }
 
 /**
- * Lazily compiled prepared statements for the `balls` table.
- * All queries use parameterized placeholders (`?`) — zero SQL string concatenation.
+ * Persists a single simulated delivery to PostgreSQL.
+ * `ON CONFLICT DO NOTHING` keeps writes idempotent if a ball ID or `(match_id, sequence)`
+ * is ever replayed.
  */
-let cachedDb: Database.Database | null = null;
-let insertBallStmt: Database.Statement<
-  [
-    string,
-    string,
-    number,
-    number,
-    number,
-    number,
-    string,
-    string,
-    number,
-    string,
-    number,
-    number,
-    number,
-    number,
-    string | null,
-    string | null,
-    string,
-    string,
-  ]
-> | null = null;
-let selectLatestBallsStmt: Database.Statement<[string, number], BallRow> | null = null;
-let selectBallsBeforeStmt: Database.Statement<[string, number, number], BallRow> | null = null;
-let selectBallsSinceStmt: Database.Statement<[string, number, number], BallRow> | null = null;
-let selectMaxSequenceStmt: Database.Statement<[string], { max_seq: number | null }> | null = null;
-
-function getStatements() {
-  const db = getDb();
-  if (
-    cachedDb !== db ||
-    !insertBallStmt ||
-    !selectLatestBallsStmt ||
-    !selectBallsBeforeStmt ||
-    !selectBallsSinceStmt ||
-    !selectMaxSequenceStmt
-  ) {
-    cachedDb = db;
-    // INSERT OR IGNORE keeps writes idempotent if a ball ID is ever replayed.
-    insertBallStmt = db.prepare(`
-      INSERT OR IGNORE INTO balls (
-        id, match_id, innings, over, ball_in_over, sequence,
-        batsman, bowler, runs, extras, extra_runs, total_runs,
-        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    selectLatestBallsStmt = db.prepare<[string, number], BallRow>(`
-      SELECT
-        id, match_id, innings, over, ball_in_over, sequence,
-        batsman, bowler, runs, extras, extra_runs, total_runs,
-        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
-      FROM balls
-      WHERE match_id = ?
-      ORDER BY sequence DESC
-      LIMIT ?
-    `);
-
-    selectBallsBeforeStmt = db.prepare<[string, number, number], BallRow>(`
-      SELECT
-        id, match_id, innings, over, ball_in_over, sequence,
-        batsman, bowler, runs, extras, extra_runs, total_runs,
-        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
-      FROM balls
-      WHERE match_id = ? AND sequence < ?
-      ORDER BY sequence DESC
-      LIMIT ?
-    `);
-
-    selectBallsSinceStmt = db.prepare<[string, number, number], BallRow>(`
-      SELECT
-        id, match_id, innings, over, ball_in_over, sequence,
-        batsman, bowler, runs, extras, extra_runs, total_runs,
-        is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
-      FROM balls
-      WHERE match_id = ? AND sequence > ?
-      ORDER BY sequence ASC
-      LIMIT ?
-    `);
-
-    selectMaxSequenceStmt = db.prepare<[string], { max_seq: number | null }>(`
-      SELECT MAX(sequence) AS max_seq
-      FROM balls
-      WHERE match_id = ?
-    `);
-  }
-  return {
-    insertBallStmt,
-    selectLatestBallsStmt,
-    selectBallsBeforeStmt,
-    selectBallsSinceStmt,
-    selectMaxSequenceStmt,
-  };
-}
-
-/**
- * Persists a single simulated delivery to SQLite.
- */
-export function insertBall(ball: BallEvent): void {
-  const { insertBallStmt } = getStatements();
-  insertBallStmt.run(
-    ball.id,
-    ball.matchId,
-    ball.innings,
-    ball.over,
-    ball.ballInOver,
-    ball.sequence,
-    ball.batsman,
-    ball.bowler,
-    ball.runs,
-    ball.extras,
-    ball.extraRuns,
-    ball.totalRuns,
-    ball.isLegalDelivery ? 1 : 0,
-    ball.isWicket ? 1 : 0,
-    ball.wicketType,
-    ball.dismissedBatsman,
-    ball.commentary,
-    ball.timestamp,
+export async function insertBall(ball: BallEvent): Promise<void> {
+  await query(
+    `INSERT INTO balls (
+       id, match_id, innings, over, ball_in_over, sequence,
+       batsman, bowler, runs, extras, extra_runs, total_runs,
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+     ) VALUES (
+       $1, $2, $3, $4, $5, $6,
+       $7, $8, $9, $10, $11, $12,
+       $13, $14, $15, $16, $17, $18
+     )
+     ON CONFLICT DO NOTHING`,
+    [
+      ball.id,
+      ball.matchId,
+      ball.innings,
+      ball.over,
+      ball.ballInOver,
+      ball.sequence,
+      ball.batsman,
+      ball.bowler,
+      ball.runs,
+      ball.extras,
+      ball.extraRuns,
+      ball.totalRuns,
+      ball.isLegalDelivery ? 1 : 0,
+      ball.isWicket ? 1 : 0,
+      ball.wicketType,
+      ball.dismissedBatsman,
+      ball.commentary,
+      ball.timestamp,
+    ],
   );
 }
 
@@ -183,44 +98,94 @@ export function insertBall(ball: BallEvent): void {
  * Loads the last `limit` balls for a match in chronological order (oldest first).
  * Used on server restart to repopulate the live feed and "last 12 balls" strip.
  */
-export function getLastBallsChronological(matchId: string, limit: number): BallEvent[] {
-  const { selectLatestBallsStmt } = getStatements();
-  const rows = selectLatestBallsStmt.all(matchId, limit);
-  return rows.reverse().map(mapBallRow);
+export async function getLastBallsChronological(
+  matchId: string,
+  limit: number,
+): Promise<BallEvent[]> {
+  const result = await query<BallRow>(
+    `SELECT
+       id, match_id, innings, over, ball_in_over, sequence,
+       batsman, bowler, runs, extras, extra_runs, total_runs,
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+     FROM balls
+     WHERE match_id = $1
+     ORDER BY sequence DESC
+     LIMIT $2`,
+    [matchId, limit],
+  );
+  return result.rows.reverse().map(mapBallRow);
 }
 
 /**
  * Returns paginated ball history (newest first) for `GET /matches/:id/history`.
  * When `beforeSequence` is provided, only balls strictly older than that sequence are returned.
  */
-export function getBallHistory(
+export async function getBallHistory(
   matchId: string,
   limit: number,
   beforeSequence?: number,
-): BallEvent[] {
-  const { selectLatestBallsStmt, selectBallsBeforeStmt } = getStatements();
-  const rows =
+): Promise<BallEvent[]> {
+  const result =
     beforeSequence !== undefined
-      ? selectBallsBeforeStmt.all(matchId, beforeSequence, limit)
-      : selectLatestBallsStmt.all(matchId, limit);
-  return rows.map(mapBallRow);
+      ? await query<BallRow>(
+          `SELECT
+             id, match_id, innings, over, ball_in_over, sequence,
+             batsman, bowler, runs, extras, extra_runs, total_runs,
+             is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+           FROM balls
+           WHERE match_id = $1 AND sequence < $2
+           ORDER BY sequence DESC
+           LIMIT $3`,
+          [matchId, beforeSequence, limit],
+        )
+      : await query<BallRow>(
+          `SELECT
+             id, match_id, innings, over, ball_in_over, sequence,
+             batsman, bowler, runs, extras, extra_runs, total_runs,
+             is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+           FROM balls
+           WHERE match_id = $1
+           ORDER BY sequence DESC
+           LIMIT $2`,
+          [matchId, limit],
+        );
+
+  return result.rows.map(mapBallRow);
 }
 
 /**
  * Returns all balls strictly after `sinceSeq` in ascending `seq` order (oldest first).
  * Used by both `GET /api/matches/:id/balls?since=<seq>` and WebSocket replay.
  */
-export function getBallsSince(matchId: string, sinceSeq: number, limit: number): BallEvent[] {
-  const { selectBallsSinceStmt } = getStatements();
-  const rows = selectBallsSinceStmt.all(matchId, sinceSeq, limit);
-  return rows.map(mapBallRow);
+export async function getBallsSince(
+  matchId: string,
+  sinceSeq: number,
+  limit: number,
+): Promise<BallEvent[]> {
+  const result = await query<BallRow>(
+    `SELECT
+       id, match_id, innings, over, ball_in_over, sequence,
+       batsman, bowler, runs, extras, extra_runs, total_runs,
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+     FROM balls
+     WHERE match_id = $1 AND sequence > $2
+     ORDER BY sequence ASC
+     LIMIT $3`,
+    [matchId, sinceSeq, limit],
+  );
+  return result.rows.map(mapBallRow);
 }
 
 /**
  * Returns the highest ball sequence stored for a match (0 if no balls saved yet).
  */
-export function getMaxBallSequence(matchId: string): number {
-  const { selectMaxSequenceStmt } = getStatements();
-  const row = selectMaxSequenceStmt.get(matchId);
-  return row?.max_seq ?? 0;
+export async function getMaxBallSequence(matchId: string): Promise<number> {
+  const result = await query<{ max_seq: string | number | null }>(
+    `SELECT COALESCE(MAX(sequence), 0) AS max_seq
+     FROM balls
+     WHERE match_id = $1`,
+    [matchId],
+  );
+  const raw = result.rows[0]?.max_seq;
+  return raw !== null && raw !== undefined ? Number(raw) : 0;
 }

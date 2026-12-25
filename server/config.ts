@@ -63,10 +63,10 @@ export const config = {
   maxBallHistory: parsePositiveInt(process.env.MAX_BALL_HISTORY, 300),
   /** Maximum balls returned by GET /api/matches/:id/balls?since=<seq> and WS replay. */
   maxBallsSinceLimit: 5000,
-  /** Number of recent balls loaded from SQLite on server restart. */
+  /** Number of recent balls loaded from PostgreSQL on server restart. */
   restoreBallLimit: 500,
-  /** Path to the SQLite database file (relative to project root or absolute). */
-  databasePath: process.env.DATABASE_PATH?.trim() || './data/krikbuzz.db',
+  /** PostgreSQL connection string (read strictly from DATABASE_URL env var). */
+  databaseUrl: (process.env.DATABASE_URL ?? '').trim(),
   /** Signing secret for JWT tokens. */
   jwtSecret: resolveJwtSecret(),
   /** JWT lifetime (7 days as required). */

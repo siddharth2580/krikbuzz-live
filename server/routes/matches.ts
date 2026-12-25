@@ -48,11 +48,11 @@ matchesRouter.get('/matches/:id', (req, res) => {
  *
  * Two modes:
  * 1. With `?since=<seq>`: returns `{ balls: [...] }` containing every ball with
- *    `seq > since`, oldest first, capped at 5000 (read from SQLite so replay works
+ *    `seq > since`, oldest first, capped at 5000 (read from PostgreSQL so replay works
  *    even across server restarts).
  * 2. Without `since`: returns the last 50 balls (or `?limit=<n>` up to maxBallHistory).
  */
-matchesRouter.get('/matches/:id/balls', (req, res) => {
+matchesRouter.get('/matches/:id/balls', async (req, res) => {
   const matchId = req.params.id;
   if (!VALID_MATCH_ID.test(matchId)) {
     res.status(400).json({ error: 'Invalid match ID format.' });
@@ -73,12 +73,12 @@ matchesRouter.get('/matches/:id/balls', (req, res) => {
 
     try {
       const existsInMemory = Boolean(matchStore.getRecord(matchId));
-      if (!existsInMemory && !matchExists(matchId)) {
+      if (!existsInMemory && !(await matchExists(matchId))) {
         res.status(404).json({ error: `Match "${matchId}" not found.` });
         return;
       }
 
-      const balls = getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
+      const balls = await getBallsSince(matchId, sinceSeq, config.maxBallsSinceLimit);
       res.json({ balls });
       return;
     } catch (err) {
@@ -121,11 +121,11 @@ matchesRouter.get('/matches/:id/balls', (req, res) => {
 
 /**
  * GET /api/matches/:id/history?limit=100&before=<sequence>
- * Returns older balls directly from SQLite for pagination (newest first).
+ * Returns older balls directly from PostgreSQL for pagination (newest first).
  * - `limit`: default 100, minimum 1, capped at 200.
  * - `before`: optional sequence cursor; returns only balls with sequence < before.
  */
-matchesRouter.get('/matches/:id/history', (req, res) => {
+matchesRouter.get('/matches/:id/history', async (req, res) => {
   const matchId = req.params.id;
   if (!VALID_MATCH_ID.test(matchId)) {
     res.status(400).json({ error: 'Invalid match ID format.' });
@@ -164,12 +164,12 @@ matchesRouter.get('/matches/:id/history', (req, res) => {
 
   try {
     const existsInMemory = Boolean(matchStore.getRecord(matchId));
-    if (!existsInMemory && !matchExists(matchId)) {
+    if (!existsInMemory && !(await matchExists(matchId))) {
       res.status(404).json({ error: `Match "${matchId}" not found.` });
       return;
     }
 
-    const balls = getBallHistory(matchId, limit, before);
+    const balls = await getBallHistory(matchId, limit, before);
     const nextBefore = balls.length === limit ? balls[balls.length - 1].seq : null;
 
     res.json({
@@ -195,7 +195,7 @@ matchesRouter.get('/matches/:id/history', (req, res) => {
  * - "next": immediately generates and broadcasts one extra ball.
  * - "reset": starts a fresh match while keeping `seq` strictly increasing.
  */
-matchesRouter.post('/matches/:id/simulate', requireAuth, requireRole('admin'), (req, res) => {
+matchesRouter.post('/matches/:id/simulate', requireAuth, requireRole('admin'), async (req, res) => {
   const matchId = req.params.id;
   if (!VALID_MATCH_ID.test(matchId)) {
     res.status(400).json({ error: 'Invalid match ID format.' });
@@ -209,28 +209,34 @@ matchesRouter.post('/matches/:id/simulate', requireAuth, requireRole('admin'), (
     return;
   }
 
-  if (action === 'next') {
-    const result = ballSimulator.triggerNextBall(matchId);
-    if (!result) {
+  try {
+    if (action === 'next') {
+      const result = await ballSimulator.triggerNextBall(matchId);
+      if (!result) {
+        res.status(404).json({ error: `Match "${matchId}" not found.` });
+        return;
+      }
+      res.status(200).json({
+        action: 'next',
+        ball: result.ball,
+        state: result.state,
+      });
+      return;
+    }
+
+    const state = await ballSimulator.forceResetMatch(matchId);
+    if (!state) {
       res.status(404).json({ error: `Match "${matchId}" not found.` });
       return;
     }
+
     res.status(200).json({
-      action: 'next',
-      ball: result.ball,
-      state: result.state,
+      action: 'reset',
+      state,
     });
-    return;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[matches] Simulator action "${action}" failed for "${matchId}":`, message);
+    res.status(500).json({ error: 'Failed to execute simulator action.' });
   }
-
-  const state = ballSimulator.forceResetMatch(matchId);
-  if (!state) {
-    res.status(404).json({ error: `Match "${matchId}" not found.` });
-    return;
-  }
-
-  res.status(200).json({
-    action: 'reset',
-    state,
-  });
 });

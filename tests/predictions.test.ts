@@ -1,35 +1,30 @@
-import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { setupPgTestSchema, type TestSchemaHandle } from './helpers/pgTestDb.ts';
 
 /**
  * Isolated integration tests for Step 4B predictions, scoring rules, extras handling,
  * single-run transaction safety, WebSocket updates, and leaderboard tie-breaking/privacy.
- * Uses a temporary SQLite database and ephemeral TCP port so live data is untouched.
+ * Uses an isolated PostgreSQL schema (TEST_DATABASE_URL) and ephemeral TCP port so live data is untouched.
  */
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'krikbuzz-step4b-'));
-const tempDbPath = path.join(tempDir, 'test.db');
-
-process.env.DATABASE_PATH = tempDbPath;
 process.env.JWT_SECRET = 'test-step4b-jwt-secret-key-at-least-32-bytes';
 process.env.ADMIN_EMAIL = 'admin-pred@krikbuzz.local';
 process.env.ADMIN_PASSWORD = 'StrongAdminPassword123!';
 process.env.DEMO_BALL_INTERVAL_MS = '60000';
 
+let testSchema: TestSchemaHandle | null = null;
 let server: http.Server;
 let wsBaseUrl: string;
 let app: ReturnType<typeof import('../server/app.ts')['createApiApp']>;
-let closeDbFn: () => void;
+let closeDbFn: (() => Promise<void>) | undefined;
 let stopSimFn: () => void;
 let closeWsFn: () => void;
 let ballSim: typeof import('../server/simulator/ballSimulator.ts')['ballSimulator'];
 let scoreTx: typeof import('../server/db/predictionsRepo.ts')['scoreOverPredictionsTransaction'];
 let createPredictionDirect: typeof import('../server/db/predictionsRepo.ts')['createPrediction'];
-let getDbFn: typeof import('../server/db/connection.ts')['getDb'];
+let queryFn: typeof import('../server/db/connection.ts')['query'];
 let matchStoreRef: typeof import('../server/services/matchStore.ts')['matchStore'];
 
 interface TestUser {
@@ -104,10 +99,12 @@ function waitForScoringWsMessages(ws: WebSocket, timeoutMs = 4000) {
 }
 
 beforeAll(async () => {
+  testSchema = await setupPgTestSchema('step4b');
+
   const { createApiApp, attachFinalErrorHandlers } = await import('../server/app.ts');
   const { runMigrations } = await import('../server/db/migrations.ts');
   const { seedAdminUser } = await import('../server/db/seedAdmin.ts');
-  const { closeDb, getDb } = await import('../server/db/connection.ts');
+  const { closeDb, query } = await import('../server/db/connection.ts');
   const { wsHub } = await import('../server/services/wsHub.ts');
   const { ballSimulator } = await import('../server/simulator/ballSimulator.ts');
   const { createMatchRecord, matchStore } = await import('../server/services/matchStore.ts');
@@ -122,12 +119,12 @@ beforeAll(async () => {
   ballSim = ballSimulator;
   scoreTx = scoreOverPredictionsTransaction;
   createPredictionDirect = createPrediction;
-  getDbFn = getDb;
+  queryFn = query;
   matchStoreRef = matchStore;
 
-  runMigrations();
-  seedAdminUser();
-  matchStore.setMatch(createMatchRecord('demo', INDIA, AUSTRALIA, DEMO_VENUE, 1));
+  await runMigrations();
+  await seedAdminUser();
+  await matchStore.setMatch(createMatchRecord('demo', INDIA, AUSTRALIA, DEMO_VENUE, 1));
 
   app = createApiApp();
   attachFinalErrorHandlers(app);
@@ -156,8 +153,8 @@ afterAll(async () => {
   if (server) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-  closeDbFn?.();
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  await closeDbFn?.();
+  await testSchema?.cleanup();
 });
 
 describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
@@ -218,7 +215,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
 
   it('locks over 0 immediately after a wide delivery (even with 0 legal balls) and rejects with 409', async () => {
     // Bowl a wide (extra, NOT a legal ball). Total runs so far = 1, legalBalls = 0.
-    ballSim.triggerNextBall('demo', {
+    await ballSim.triggerNextBall('demo', {
       runs: 0,
       extras: 'wide',
       extraRuns: 1,
@@ -250,7 +247,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
 
     // So far over 0 has 1 wide (1 run, 0 legal balls).
     // Add 1 no-ball (1 extra run, 0 legal balls) -> 2 runs, 0 legal balls.
-    ballSim.triggerNextBall('demo', {
+    await ballSim.triggerNextBall('demo', {
       runs: 0,
       extras: 'no-ball',
       extraRuns: 1,
@@ -259,7 +256,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
     });
 
     // Add 5 legal deliveries: 4 + 0 + 0 + 0 + 0 = 4 bat runs (total so far = 6 runs, 5 legal balls).
-    ballSim.triggerNextBall('demo', {
+    await ballSim.triggerNextBall('demo', {
       runs: 4,
       extras: 'none',
       extraRuns: 0,
@@ -267,7 +264,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
       wicketType: null,
     });
     for (let i = 0; i < 4; i += 1) {
-      ballSim.triggerNextBall('demo', {
+      await ballSim.triggerNextBall('demo', {
         runs: 0,
         extras: 'none',
         extraRuns: 0,
@@ -286,7 +283,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
     // 6th legal ball: dot (0 runs).
     // Over 0 total = 1 (wide) + 1 (no-ball) + 4 = 6 runs -> bucket "6-10".
     // (Without extras it would have been 4 runs -> bucket "0-5"! Proves extras are counted.)
-    ballSim.triggerNextBall('demo', {
+    await ballSim.triggerNextBall('demo', {
       runs: 0,
       extras: 'none',
       extraRuns: 0,
@@ -318,7 +315,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
     expect(wsData.leaderboard.length).toBe(3);
 
     // Running scoring a second time for the exact same over must be a strict no-op.
-    const secondRun = scoreTx('demo', 1, 1, 0, 6);
+    const secondRun = await scoreTx('demo', 1, 1, 0, 6);
     expect(secondRun).toEqual([]);
 
     // Confirm 0 points when predicting 0-5 and actual is 11+ (tested on over 1).
@@ -330,7 +327,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
 
     // Bowl six 2s = 12 runs -> bucket "11+". Dave picked "0-5" -> miss (0 pts).
     for (let i = 0; i < 6; i += 1) {
-      ballSim.triggerNextBall('demo', {
+      await ballSim.triggerNextBall('demo', {
         runs: 2,
         extras: 'none',
         extraRuns: 0,
@@ -346,13 +343,12 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
   });
 
   it('orders leaderboard by points DESC, correctCount DESC, earlier first prediction ASC, and never exposes email', async () => {
-    // Use an isolated match_number = 99 directly in SQLite to assert all tie-break rules cleanly.
-    const db = getDbFn();
+    // Use an isolated match_number = 99 directly in PostgreSQL to assert all tie-break rules cleanly.
     const record = matchStoreRef.getRecord('demo')!;
     const prevMatchNumber = record.matchNumber;
 
     // 1. Alice: 10 pts, 1 exact (created at T+30)
-    createPredictionDirect({
+    await createPredictionDirect({
       userId: users.alice.id,
       matchId: 'demo',
       matchNumber: 99,
@@ -362,7 +358,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
       createdAt: '2026-01-01T00:00:30.000Z',
     });
     // 2. Bob: 10 pts, 1 exact (created at T+10 — earlier than Alice -> ranks above Alice!)
-    createPredictionDirect({
+    await createPredictionDirect({
       userId: users.bob.id,
       matchId: 'demo',
       matchNumber: 99,
@@ -372,7 +368,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
       createdAt: '2026-01-01T00:00:10.000Z',
     });
     // 3. Cara: 6 pts, 0 exact (two adjacent 'near' predictions of 3 pts each)
-    createPredictionDirect({
+    await createPredictionDirect({
       userId: users.cara.id,
       matchId: 'demo',
       matchNumber: 99,
@@ -381,7 +377,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
       bucket: '0-5',
       createdAt: '2026-01-01T00:00:01.000Z',
     });
-    createPredictionDirect({
+    await createPredictionDirect({
       userId: users.cara.id,
       matchId: 'demo',
       matchNumber: 99,
@@ -390,9 +386,8 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
       bucket: '0-5',
       createdAt: '2026-01-01T00:01:01.000Z',
     });
-    // 4. Dave: 10 pts, 0 exact? No, give Dave 3 + 0 on match 99? Better: test exact vs non-exact on same points:
-    // Give Dave 13 pts (10 + 3) so he's #1 clearly.
-    createPredictionDirect({
+    // 4. Dave: 13 pts (10 + 3) so he's #1 clearly.
+    await createPredictionDirect({
       userId: users.dave.id,
       matchId: 'demo',
       matchNumber: 99,
@@ -401,7 +396,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
       bucket: '6-10',
       createdAt: '2026-01-01T00:00:50.000Z',
     });
-    createPredictionDirect({
+    await createPredictionDirect({
       userId: users.dave.id,
       matchId: 'demo',
       matchNumber: 99,
@@ -412,8 +407,8 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
     });
 
     // Score over 0 = 8 runs ("6-10"), over 1 = 8 runs ("6-10").
-    scoreTx('demo', 99, 1, 0, 8);
-    scoreTx('demo', 99, 1, 1, 8);
+    await scoreTx('demo', 99, 1, 0, 8);
+    await scoreTx('demo', 99, 1, 1, 8);
 
     // Temporarily point current matchNumber at 99 to test GET /api/matches/demo/leaderboard.
     record.matchNumber = 99;
@@ -446,34 +441,37 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
     expect(aliceAll.points).toBe(20); // 10 from match #1 + 10 from match #99
 
     // Test exact tie-break on correctCount DESC:
-    // Create match 100 where UserA has 10 pts from 1 exact, UserB has 10 pts? (Wait: with buckets 10/3/0,
-    // 3+3+3=9 vs 10; confirm SQL handles correctCount DESC as well by testing seeded rows directly.)
-    db.prepare(
+    // Seed match 100 directly in PostgreSQL to prove correctCount beats earlier created_at.
+    await queryFn(
       `INSERT INTO predictions (id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at)
-       VALUES (?, ?, 'demo', 100, 1, 0, '0-5', 'near', 3, '2026-01-01T00:00:01.000Z')`,
-    ).run('tie-1', users.cara.id);
-    db.prepare(
+       VALUES ($1, $2, 'demo', 100, 1, 0, '0-5', 'near', 3, '2026-01-01T00:00:01.000Z')`,
+      ['tie-1', users.cara.id],
+    );
+    await queryFn(
       `INSERT INTO predictions (id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at)
-       VALUES (?, ?, 'demo', 100, 1, 1, '0-5', 'near', 3, '2026-01-01T00:00:02.000Z')`,
-    ).run('tie-2', users.cara.id);
-    db.prepare(
+       VALUES ($1, $2, 'demo', 100, 1, 1, '0-5', 'near', 3, '2026-01-01T00:00:02.000Z')`,
+      ['tie-2', users.cara.id],
+    );
+    await queryFn(
       `INSERT INTO predictions (id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at)
-       VALUES (?, ?, 'demo', 100, 1, 2, '0-5', 'near', 3, '2026-01-01T00:00:03.000Z')`,
-    ).run('tie-3', users.cara.id);
-    db.prepare(
+       VALUES ($1, $2, 'demo', 100, 1, 2, '0-5', 'near', 3, '2026-01-01T00:00:03.000Z')`,
+      ['tie-3', users.cara.id],
+    );
+    await queryFn(
       `INSERT INTO predictions (id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at)
-       VALUES (?, ?, 'demo', 100, 1, 3, '0-5', 'won', 1, '2026-01-01T00:00:04.000Z')`,
-    ).run('tie-4', users.cara.id);
-    // Give Bob exact 10 pts with 1 correct later than Cara, wait — Cara now has 10 pts & 1 correct too,
-    // so give Bob 10 pts with 2 'won' rows (sum 10) to prove correctCount beats earlier created_at!
-    db.prepare(
+       VALUES ($1, $2, 'demo', 100, 1, 3, '0-5', 'won', 1, '2026-01-01T00:00:04.000Z')`,
+      ['tie-4', users.cara.id],
+    );
+    await queryFn(
       `INSERT INTO predictions (id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at)
-       VALUES (?, ?, 'demo', 100, 1, 0, '6-10', 'won', 5, '2026-01-01T00:05:00.000Z')`,
-    ).run('tie-5', users.bob.id);
-    db.prepare(
+       VALUES ($1, $2, 'demo', 100, 1, 0, '6-10', 'won', 5, '2026-01-01T00:05:00.000Z')`,
+      ['tie-5', users.bob.id],
+    );
+    await queryFn(
       `INSERT INTO predictions (id, user_id, match_id, match_number, innings, over_number, bucket, status, points, created_at)
-       VALUES (?, ?, 'demo', 100, 1, 1, '6-10', 'won', 5, '2026-01-01T00:06:00.000Z')`,
-    ).run('tie-6', users.bob.id);
+       VALUES ($1, $2, 'demo', 100, 1, 1, '6-10', 'won', 5, '2026-01-01T00:06:00.000Z')`,
+      ['tie-6', users.bob.id],
+    );
 
     record.matchNumber = 100;
     const tieRes = await request(app).get('/api/matches/demo/leaderboard');
@@ -488,7 +486,7 @@ describe('Krikbuzz Live Step 4B predictions & leaderboard', () => {
   });
 
   it('starts a clean leaderboard for the next match while preserving past match rows', async () => {
-    const newState = ballSim.forceResetMatch('demo');
+    const newState = await ballSim.forceResetMatch('demo');
     expect(newState).not.toBeNull();
     expect(newState!.matchNumber).toBe(2);
 

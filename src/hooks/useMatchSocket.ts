@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BallEvent,
+  ChatMessage,
   LeaderboardEntry,
   MatchState,
   ScoredPredictionEvent,
@@ -28,6 +29,10 @@ export interface UseMatchSocketResult {
   leaderboardVersion: number;
   /** Most recent scored prediction event pushed over WebSocket. */
   lastPredictionResult: ScoredPredictionEvent | null;
+  /** Live fan chat messages ordered oldest-first (seeded on connect, appended live). */
+  chatMessages: ChatMessage[];
+  /** True once initial chat history has arrived over WebSocket. */
+  hasChatHistory: boolean;
   connectionState: ConnectionState;
   reconnectAttempt: number;
   errorMessage: string | null;
@@ -36,6 +41,7 @@ export interface UseMatchSocketResult {
 }
 
 const MAX_FEED_BALLS = 50;
+const MAX_CHAT_MESSAGES = 100;
 
 // Backoff delays for reconnect attempts: 1s -> 2s -> 4s -> 8s -> 10s (cap).
 const BASE_BACKOFF_MS = 1000;
@@ -101,6 +107,8 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
   const [liveLeaderboard, setLiveLeaderboard] = useState<LeaderboardEntry[] | null>(null);
   const [leaderboardVersion, setLeaderboardVersion] = useState(0);
   const [lastPredictionResult, setLastPredictionResult] = useState<ScoredPredictionEvent | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [hasChatHistory, setHasChatHistory] = useState(false);
   const [connectionState, setConnectionState] = useState<ConnectionState>(() =>
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
   );
@@ -395,6 +403,34 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
         return;
       }
 
+      if (message.type === 'chat:history') {
+        setHasChatHistory(true);
+        setChatMessages((prev) => {
+          // Merge initial history with any messages already shown without duplicates.
+          const seen = new Set<string>();
+          const merged: ChatMessage[] = [];
+          for (const msg of [...message.messages, ...prev]) {
+            if (!seen.has(msg.id)) {
+              seen.add(msg.id);
+              merged.push(msg);
+            }
+          }
+          merged.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          return merged.slice(-MAX_CHAT_MESSAGES);
+        });
+        return;
+      }
+
+      if (message.type === 'chat') {
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === message.message.id)) {
+            return prev;
+          }
+          return [...prev, message.message].slice(-MAX_CHAT_MESSAGES);
+        });
+        return;
+      }
+
       if (message.type === 'error') {
         setErrorMessage(message.message);
       }
@@ -487,6 +523,8 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
     liveLeaderboard,
     leaderboardVersion,
     lastPredictionResult,
+    chatMessages,
+    hasChatHistory,
     connectionState,
     reconnectAttempt,
     errorMessage,
