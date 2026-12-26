@@ -60,7 +60,7 @@ const FAQ_CATEGORIES: FaqCategory[] = [
         id: 'what-if-internet-drops',
         question: 'What if my internet drops?',
         answer:
-          'The app reconnects automatically. On reconnect, your browser sends the last sequence number it received and the server replays every missed ball in order from SQLite so you do not lose updates.',
+          'The app reconnects automatically. On reconnect, your browser sends the last sequence number it received and the server replays every missed ball in order from PostgreSQL so you do not lose updates.',
       },
       {
         id: 'why-match-never-ends',
@@ -132,7 +132,7 @@ const FAQ_CATEGORIES: FaqCategory[] = [
         id: 'how-ai-commentary-works',
         question: 'How does AI commentary work?',
         answer:
-          'Google Gemini generates a one-line commentary for each ball using only that ball’s data, and also creates an innings summary with 3 highlights. AI text never blocks the live ball feed.',
+          'Google Gemini generates a one-line commentary for each ball using only that ball’s data. AI text never blocks the live ball feed.',
       },
       {
         id: 'what-is-ask-the-match',
@@ -174,7 +174,7 @@ const FAQ_CATEGORIES: FaqCategory[] = [
         id: 'who-built-this',
         question: 'Who built this?',
         answer:
-          'Krikbuzz Live is built by Siddharth Productions using React, Vite, Tailwind, Node.js, Express, ws WebSocket, SQLite, JWT, bcrypt, and Google Gemini.',
+          'Krikbuzz Live is built by Siddharth Productions using React, Vite, Tailwind, Node.js, Express, ws WebSocket, PostgreSQL, JWT, bcrypt, and Google Gemini.',
       },
     ],
   },

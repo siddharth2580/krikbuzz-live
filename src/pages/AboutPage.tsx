@@ -47,8 +47,8 @@ const ABOUT_SECTIONS: InfoSection[] = [
         </li>
         <li>
           <strong className="text-ink font-medium">Ask the Match &amp; AI commentary:</strong>{' '}
-          Google Gemini generates one-line commentary per ball from ball data, answers questions
-          strictly from stored match data, and produces innings summaries with 3 highlights.
+          Google Gemini generates one-line commentary per ball from ball data and answers questions
+          strictly from stored match data.
         </li>
         <li>
           <strong className="text-ink font-medium">Admin simulate controls:</strong> Admin-only
@@ -75,16 +75,16 @@ const ABOUT_SECTIONS: InfoSection[] = [
             last sequence number and receives every missed ball in order.
           </li>
           <li>
-            <strong className="text-ink font-medium">Database:</strong> SQLite stores ball data,
+            <strong className="text-ink font-medium">Database:</strong> PostgreSQL stores ball data,
             user accounts (name, email, bcrypt-hashed password, role), predictions, and chat
             messages.
           </li>
           <li>
             <strong className="text-ink font-medium">AI (Google Gemini):</strong> Generates one-line
-            commentary only from ball data, moderates chat messages, answers &ldquo;Ask the
+            commentary only from ball data, moderates chat messages, and answers &ldquo;Ask the
             Match&rdquo; questions strictly from stored match data (refusing questions the data
-            cannot answer and never inventing numbers), and creates innings summaries with 3
-            highlights. AI text can be wrong or delayed and never blocks the live feed.
+            cannot answer and never inventing numbers). AI text can be wrong or delayed and never
+            blocks the live feed.
           </li>
         </ul>
       </>
@@ -121,7 +121,7 @@ const ABOUT_SECTIONS: InfoSection[] = [
         {[
           { area: 'Frontend', items: 'React, Vite, Tailwind' },
           { area: 'Backend & Realtime', items: 'Node.js, Express, ws WebSocket' },
-          { area: 'Database & Auth', items: 'SQLite, JWT (7-day bearer token), bcrypt' },
+          { area: 'Database & Auth', items: 'PostgreSQL, JWT (7-day bearer token), bcrypt' },
           { area: 'AI', items: 'Google Gemini' },
         ].map((item) => (
           <div
