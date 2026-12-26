@@ -388,6 +388,38 @@ Last recorded run against the live link: 50/50 clients connected, 19/19 balls de
 
 ---
 
+## Test logins
+
+- Fan account (already created on the live site): email `final1@example.com`, password `Test@12345`. Or sign up with any email.
+- Admin account: created automatically at server start from the `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables. Credentials are not published in this repo; the admin-only endpoint is `POST /api/matches/:id/simulate` (a fan gets `403`).
+
+---
+
+## Feature status
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Auth and roles (fan, admin) | Done | JWT, bcrypt |
+| Live feed with sequence numbers | Done | stored in PostgreSQL |
+| WebSocket fan-out and reconnect replay (`since=<seq>`) | Done | 50-client load test passed |
+| Predictions and leaderboard | Done | 10 points exact bucket, 3 adjacent |
+| Fan chat, rate limit, AI moderation | Done | 5 messages per 10 s, 422 on abuse |
+| AI commentary | Done (quota-safe) | `COMMENTARY_MODE=important` calls Gemini for wickets, fours, sixes, wides, no-balls and last ball of each over; `"all"` does every ball |
+| Ask the match | Done | SQL facts plus number guardrail |
+| Innings summary | Not built | planned |
+| Redis pub/sub multi-instance | Not built | planned, described in `ARCHITECTURE.md` |
+| Bonus features (push, PWA, voice) | Not built | |
+
+---
+
+## AI usage log
+
+- Google AI Studio (Gemini) generated most of the code from step-by-step prompts that I wrote and tested; I ran tests and fixed bugs after each step (for example the WebSocket reconnect bug and the chat moderation bug).
+- Claude was used as a planning and guidance assistant.
+- At runtime the app uses Gemini (`gemini-2.5-flash`) for commentary, moderation and Ask the match.
+
+---
+
 ## Author
 
 **Siddharth** · Siddharth Productions

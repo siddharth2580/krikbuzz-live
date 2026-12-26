@@ -55,8 +55,10 @@ const PRIVACY_SECTIONS: InfoSection[] = [
     title: 'AI processing by Gemini',
     content: (
       <p>
-        Chat messages and &ldquo;Ask the Match&rdquo; questions are sent to Google Gemini for
-        moderation and answers. One-line ball commentary is generated only from ball data. Do not
+        Chat messages and &ldquo;Ask the Match&rdquo; questions may be sent to Google Gemini for
+        moderation and answers. AI commentary is generated from ball data only for key moments
+        (wickets, fours, sixes, wides, no-balls and the last ball of each over). Other balls show a
+        standard template line. AI text can be wrong or delayed and never blocks the live feed. Do not
         include sensitive personal information in chat messages or questions.
       </p>
     ),

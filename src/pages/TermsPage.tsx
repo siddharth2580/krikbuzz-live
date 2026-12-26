@@ -85,11 +85,13 @@ const TERMS_SECTIONS: InfoSection[] = [
     title: 'AI moderation and AI content disclaimer',
     content: (
       <p>
-        Chat messages are checked by Google Gemini AI moderation, which blocks abusive messages
-        (returning HTTP 422). Gemini also powers one-line ball commentary (generated only from ball
-        data) and Ask the Match answers (grounded only in stored match data, refusing questions the
-        data cannot answer and never inventing numbers). AI text can be wrong or delayed and never
-        blocks the live feed.
+        Every chat message is checked by a fast local filter and by Google Gemini moderation. If
+        Gemini is unavailable, the local filter still blocks abusive messages. Blocked messages
+        return HTTP 422. AI commentary is generated from ball data only for key moments (wickets,
+        fours, sixes, wides, no-balls and the last ball of each over). Other balls show a standard
+        template line. AI text can be wrong or delayed and never blocks the live feed. Gemini also
+        powers Ask the Match answers (grounded only in stored match data, refusing questions the
+        data cannot answer and never inventing numbers).
       </p>
     ),
   },

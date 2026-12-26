@@ -114,7 +114,7 @@ const FAQ_CATEGORIES: FaqCategory[] = [
         id: 'why-message-blocked',
         question: 'Why was my message blocked?',
         answer:
-          'Every chat message is checked by Google Gemini AI moderation before posting. Messages flagged as abusive are blocked with HTTP 422.',
+          'Every chat message is checked by a fast local filter and by Google Gemini moderation. If Gemini is unavailable, the local filter still blocks abusive messages. Blocked messages return HTTP 422.',
       },
       {
         id: 'is-there-message-limit',
@@ -132,7 +132,7 @@ const FAQ_CATEGORIES: FaqCategory[] = [
         id: 'how-ai-commentary-works',
         question: 'How does AI commentary work?',
         answer:
-          'Google Gemini generates a one-line commentary for each ball using only that ball’s data. AI text never blocks the live ball feed.',
+          'AI commentary is generated from ball data only for key moments (wickets, fours, sixes, wides, no-balls and the last ball of each over). Other balls show a standard template line. AI text can be wrong or delayed and never blocks the live feed.',
       },
       {
         id: 'what-is-ask-the-match',
@@ -150,7 +150,7 @@ const FAQ_CATEGORIES: FaqCategory[] = [
         id: 'does-ai-see-personal-data',
         question: 'Does AI see my personal data?',
         answer:
-          'Chat messages and Ask the Match questions are sent to Google Gemini for moderation and answers. One-line ball commentary is generated only from ball data. Please avoid putting private personal details in chat or questions.',
+          'Chat messages and Ask the Match questions may be sent to Google Gemini for moderation and answers. AI commentary is generated from ball data only for key moments (wickets, fours, sixes, wides, no-balls and the last ball of each over). Other balls show a standard template line. Please avoid putting private personal details in chat or questions.',
       },
     ],
   },

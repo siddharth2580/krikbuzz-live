@@ -42,13 +42,16 @@ const ABOUT_SECTIONS: InfoSection[] = [
         </li>
         <li>
           <strong className="text-ink font-medium">Live chat (login required):</strong> Real-time
-          chat per match, limited to 5 messages per 10 seconds, with AI moderation that blocks
-          abusive messages (HTTP 422).
+          chat per match, limited to 5 messages per 10 seconds. Every chat message is checked by a
+          fast local filter and by Google Gemini moderation. If Gemini is unavailable, the local
+          filter still blocks abusive messages. Blocked messages return HTTP 422.
         </li>
         <li>
           <strong className="text-ink font-medium">Ask the Match &amp; AI commentary:</strong>{' '}
-          Google Gemini generates one-line commentary per ball from ball data and answers questions
-          strictly from stored match data.
+          AI commentary is generated from ball data only for key moments (wickets, fours, sixes,
+          wides, no-balls and the last ball of each over). Other balls show a standard template
+          line. AI text can be wrong or delayed and never blocks the live feed. Ask the Match answers
+          questions strictly from stored match data.
         </li>
         <li>
           <strong className="text-ink font-medium">Admin simulate controls:</strong> Admin-only
@@ -80,11 +83,14 @@ const ABOUT_SECTIONS: InfoSection[] = [
             messages.
           </li>
           <li>
-            <strong className="text-ink font-medium">AI (Google Gemini):</strong> Generates one-line
-            commentary only from ball data, moderates chat messages, and answers &ldquo;Ask the
-            Match&rdquo; questions strictly from stored match data (refusing questions the data
-            cannot answer and never inventing numbers). AI text can be wrong or delayed and never
-            blocks the live feed.
+            <strong className="text-ink font-medium">AI (Google Gemini):</strong> AI commentary is
+            generated from ball data only for key moments (wickets, fours, sixes, wides, no-balls
+            and the last ball of each over). Other balls show a standard template line. AI text can
+            be wrong or delayed and never blocks the live feed. Every chat message is checked by a
+            fast local filter and by Google Gemini moderation. If Gemini is unavailable, the local
+            filter still blocks abusive messages. Blocked messages return HTTP 422. &ldquo;Ask the
+            Match&rdquo; answers questions strictly from stored match data (refusing questions the
+            data cannot answer and never inventing numbers).
           </li>
         </ul>
       </>
