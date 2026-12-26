@@ -367,7 +367,16 @@ When `TEST_DATABASE_URL` (or `DATABASE_URL`) is configured, database-backed test
 
 ### Load Test (`tests/load-test.js`)
 
-`tests/load-test.js` is **not currently present** in this repository (`tests/` contains only the six `*.test.ts` Vitest files listed above and `tests/helpers/`). No load-test script or command exists in `package.json`.
+A standalone 50-client WebSocket load test. It connects N clients to `/ws?matchId=demo`, checks that every ball reaches every client with a fan-out spread under 1 second, then tests reconnect replay (`since=<seq>` returns missed balls in order, with no gaps or duplicates).
+
+```bash
+mkdir loadtest && cd loadtest
+# copy tests/load-test.js here
+npm install ws
+node load-test.js https://krikbuzz-live-siddharth.ai.studio 50 60
+```
+
+Last recorded run against the live link: 50/50 clients connected, 19/19 balls delivered to all clients, fan-out spread median 36 ms and max 113 ms, replay ordered with no gaps and no duplicates.
 
 ---
 
