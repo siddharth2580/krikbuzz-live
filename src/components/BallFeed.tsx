@@ -172,9 +172,17 @@ export function BallFeed({ balls, latestBallId, isInitialLoading }: BallFeedProp
                         <span className="font-semibold text-status-live">Just bowled</span>
                       </>
                     ) : null}
+                    {ball.ai_commentary ? (
+                      <span
+                        title="AI-generated commentary from ball data"
+                        className="inline-flex items-center px-1.5 py-0.5 rounded bg-accent-soft/60 border border-accent/30 text-[10px] font-semibold leading-none tracking-wide text-accent-text uppercase"
+                      >
+                        AI
+                      </span>
+                    ) : null}
                   </div>
                   <p className="mt-1 text-[14px] leading-relaxed text-ink break-words">
-                    {ball.commentary}
+                    {ball.ai_commentary || ball.commentary}
                   </p>
                 </div>
               </li>

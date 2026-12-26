@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import { LogOut, Menu, User, X } from 'lucide-react';
 import { ApiTesterPage } from './components/ApiTesterPage.tsx';
+import { AskTheMatchCard } from './components/AskTheMatchCard.tsx';
 import { BallFeed } from './components/BallFeed.tsx';
 import { ConnectionStatus } from './components/ConnectionStatus.tsx';
 import { FanChatCard } from './components/FanChatCard.tsx';
@@ -109,6 +110,10 @@ function MatchCentrePage({
             hasWsHistory={hasChatHistory}
             onNavigateLogin={onNavigateLogin}
           />
+          <AskTheMatchCard
+            matchId={DEMO_MATCH_ID}
+            onNavigateLogin={onNavigateLogin}
+          />
         </div>
       </div>
     </main>
@@ -205,7 +210,7 @@ function AppShell() {
   }, [route, scrollToHash]);
 
   const navigate =
-    (target: AppRoute | '/#predict' | '/#leaderboard' | '/#chat') =>
+    (target: AppRoute | '/#predict' | '/#leaderboard' | '/#chat' | '/#ask') =>
     (event: MouseEvent<HTMLAnchorElement>) => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();

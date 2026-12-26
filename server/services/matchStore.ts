@@ -58,7 +58,8 @@ export type MatchEventListener =
   | { type: 'match:reset'; matchId: string; previousResult: string; state: MatchState }
   | { type: 'leaderboard:update'; matchId: string; leaderboard: LeaderboardEntry[] }
   | { type: 'prediction:result'; matchId: string; result: ScoredPredictionEvent }
-  | { type: 'chat:message'; matchId: string; message: ChatMessage };
+  | { type: 'chat:message'; matchId: string; message: ChatMessage }
+  | { type: 'commentary'; matchId: string; seq: number; text: string };
 
 type ListenerFn = (event: MatchEventListener) => void;
 
@@ -356,6 +357,22 @@ class MatchStore {
     setImmediate(() => {
       this.emit({ type: 'chat:message', matchId, message });
     });
+  }
+
+  /**
+   * Attaches Gemini-generated commentary to an already-broadcast ball (by `seq`)
+   * in memory so subsequent REST/snapshot reads include it, then emits a lightweight
+   * `commentary` update to subscribers in the match room.
+   */
+  public attachAiCommentary(matchId: string, seq: number, text: string): void {
+    const record = this.matches.get(matchId);
+    if (record) {
+      const target = record.balls.find((b) => (b.seq ?? b.sequence) === seq);
+      if (target) {
+        target.ai_commentary = text;
+      }
+    }
+    this.emit({ type: 'commentary', matchId, seq, text });
   }
 
   public getMatchCount(): number {

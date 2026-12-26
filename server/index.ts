@@ -8,6 +8,7 @@ import { config } from './config.ts';
 import { assertDatabaseUrl, closeDb } from './db/connection.ts';
 import { runMigrations } from './db/migrations.ts';
 import { seedAdminUser } from './db/seedAdmin.ts';
+import { logCommentaryStartupConfig } from './services/commentaryService.ts';
 import { wsHub } from './services/wsHub.ts';
 import { ballSimulator } from './simulator/ballSimulator.ts';
 
@@ -46,6 +47,8 @@ async function attachFrontend(): Promise<void> {
 
 // Fail fast at startup if DATABASE_URL is missing (never logs the URL or password).
 assertDatabaseUrl();
+// Log once whether GEMINI_API_KEY and GEMINI_MODEL are configured (never logs the key).
+logCommentaryStartupConfig();
 
 await attachFrontend();
 attachFinalErrorHandlers(app);

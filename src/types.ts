@@ -101,6 +101,8 @@ export interface BallEvent {
   wicketType: WicketType | null;
   dismissedBatsman: string | null;
   commentary: string;
+  /** Optional Gemini-generated one-line commentary attached after the live ball arrives. */
+  ai_commentary?: string | null;
   timestamp: string;
 }
 
@@ -171,5 +173,6 @@ export type WsServerMessage =
     }
   | { type: 'chat'; message: ChatMessage }
   | { type: 'chat:history'; messages: ChatMessage[] }
+  | { type: 'commentary'; seq: number; text: string }
   | { type: 'pong'; timestamp: string }
   | { type: 'error'; message: string };

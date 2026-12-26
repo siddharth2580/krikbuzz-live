@@ -431,6 +431,22 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
         return;
       }
 
+      if (message.type === 'commentary') {
+        const targetSeq = message.seq;
+        const text = message.text;
+        // Replace the matching ball's commentary in place by seq (never duplicate rows).
+        setBalls((prev) => {
+          const idx = prev.findIndex((b) => getBallSeq(b) === targetSeq);
+          if (idx === -1 || prev[idx].ai_commentary === text) {
+            return prev;
+          }
+          const next = [...prev];
+          next[idx] = { ...next[idx], ai_commentary: text };
+          return next;
+        });
+        return;
+      }
+
       if (message.type === 'error') {
         setErrorMessage(message.message);
       }

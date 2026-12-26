@@ -20,11 +20,13 @@ interface BallRow {
   wicket_type: string | null;
   dismissed_batsman: string | null;
   commentary: string;
+  ai_commentary: string | null;
   created_at: string;
 }
 
 /**
  * Converts a PostgreSQL row back into the public `BallEvent` shape used by REST & WebSocket APIs.
+ * Always exposes `ai_commentary` (string when generated, null otherwise).
  */
 function mapBallRow(row: BallRow): BallEvent {
   const seq = Number(row.sequence);
@@ -50,6 +52,7 @@ function mapBallRow(row: BallRow): BallEvent {
     wicketType: row.wicket_type as WicketType | null,
     dismissedBatsman: row.dismissed_batsman,
     commentary: row.commentary,
+    ai_commentary: row.ai_commentary ?? null,
     timestamp: row.created_at,
   };
 }
@@ -64,11 +67,11 @@ export async function insertBall(ball: BallEvent): Promise<void> {
     `INSERT INTO balls (
        id, match_id, innings, over, ball_in_over, sequence,
        batsman, bowler, runs, extras, extra_runs, total_runs,
-       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, ai_commentary, created_at
      ) VALUES (
        $1, $2, $3, $4, $5, $6,
        $7, $8, $9, $10, $11, $12,
-       $13, $14, $15, $16, $17, $18
+       $13, $14, $15, $16, $17, $18, $19
      )
      ON CONFLICT DO NOTHING`,
     [
@@ -89,9 +92,28 @@ export async function insertBall(ball: BallEvent): Promise<void> {
       ball.wicketType,
       ball.dismissedBatsman,
       ball.commentary,
+      ball.ai_commentary ?? null,
       ball.timestamp,
     ],
   );
+}
+
+/**
+ * Saves Gemini-generated commentary on an existing ball row using parameterized SQL.
+ * Returns true if the target row was found and updated.
+ */
+export async function updateBallAiCommentary(
+  matchId: string,
+  seq: number,
+  aiCommentary: string,
+): Promise<boolean> {
+  const result = await query(
+    `UPDATE balls
+     SET ai_commentary = $1
+     WHERE match_id = $2 AND sequence = $3`,
+    [aiCommentary, matchId, seq],
+  );
+  return Boolean(result.rowCount && result.rowCount > 0);
 }
 
 /**
@@ -106,7 +128,7 @@ export async function getLastBallsChronological(
     `SELECT
        id, match_id, innings, over, ball_in_over, sequence,
        batsman, bowler, runs, extras, extra_runs, total_runs,
-       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, ai_commentary, created_at
      FROM balls
      WHERE match_id = $1
      ORDER BY sequence DESC
@@ -131,7 +153,7 @@ export async function getBallHistory(
           `SELECT
              id, match_id, innings, over, ball_in_over, sequence,
              batsman, bowler, runs, extras, extra_runs, total_runs,
-             is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+             is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, ai_commentary, created_at
            FROM balls
            WHERE match_id = $1 AND sequence < $2
            ORDER BY sequence DESC
@@ -142,7 +164,7 @@ export async function getBallHistory(
           `SELECT
              id, match_id, innings, over, ball_in_over, sequence,
              batsman, bowler, runs, extras, extra_runs, total_runs,
-             is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+             is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, ai_commentary, created_at
            FROM balls
            WHERE match_id = $1
            ORDER BY sequence DESC
@@ -166,7 +188,7 @@ export async function getBallsSince(
     `SELECT
        id, match_id, innings, over, ball_in_over, sequence,
        batsman, bowler, runs, extras, extra_runs, total_runs,
-       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, created_at
+       is_legal, is_wicket, wicket_type, dismissed_batsman, commentary, ai_commentary, created_at
      FROM balls
      WHERE match_id = $1 AND sequence > $2
      ORDER BY sequence ASC

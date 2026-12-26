@@ -73,9 +73,16 @@ export async function runMigrations(): Promise<void> {
         wicket_type TEXT,
         dismissed_batsman TEXT,
         commentary TEXT NOT NULL,
+        ai_commentary TEXT,
         created_at TEXT NOT NULL,
         UNIQUE (match_id, sequence)
       );
+    `);
+
+    // Backfill column cleanly for databases created before Step 6A.
+    await client.query(`
+      ALTER TABLE balls
+      ADD COLUMN IF NOT EXISTS ai_commentary TEXT;
     `);
 
     await client.query(`

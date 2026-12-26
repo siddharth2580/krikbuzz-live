@@ -1,8 +1,16 @@
 import { config } from '../config.ts';
 import { AUSTRALIA, DEMO_VENUE, INDIA } from '../data/teams.ts';
-import { getLastBallsChronological, getMaxBallSequence } from '../db/ballsRepo.ts';
+import {
+  getLastBallsChronological,
+  getMaxBallSequence,
+  updateBallAiCommentary,
+} from '../db/ballsRepo.ts';
 import { loadMatchRecord } from '../db/matchesRepo.ts';
 import { getLeaderboard, scoreOverPredictionsTransaction } from '../db/predictionsRepo.ts';
+import {
+  generateAiCommentary,
+  shouldGenerateAiCommentary,
+} from '../services/commentaryService.ts';
 import {
   createBatsmanState,
   createMatchRecord,
@@ -417,11 +425,18 @@ class BallSimulator {
       wicketType: outcome.wicketType,
       dismissedBatsman,
       commentary: buildCommentary(activeBowler, facingBatter, outcome),
+      ai_commentary: null,
       timestamp: new Date().toISOString(),
     };
 
-    // Live ball is persisted and broadcast FIRST so prediction scoring never delays the feed.
+    // Live ball is persisted and broadcast FIRST so neither prediction scoring
+    // nor AI commentary ever delays the real-time feed.
     await matchStore.recordBall(record, ball);
+
+    // Fire-and-forget: generate AI commentary only when eligible (respects COMMENTARY_MODE & cache).
+    if (shouldGenerateAiCommentary(ball)) {
+      void this.generateAndAttachAiCommentary(record.id, { ...ball });
+    }
 
     // 6. Score predictions only once all 6 legal balls of the over are complete.
     //    Extras (wides/no-balls) do NOT increment `legalBalls`, so they never end an over early,
@@ -510,6 +525,26 @@ class BallSimulator {
     }
 
     return ball;
+  }
+
+  /**
+   * Generates a one-line AI commentary upgrade in the background, saves it to
+   * `balls.ai_commentary`, and broadcasts `{ type: "commentary", seq, text }`
+   * to the match room. Never throws so background failures cannot crash the server.
+   */
+  private async generateAndAttachAiCommentary(matchId: string, ball: BallEvent): Promise<void> {
+    try {
+      const text = await generateAiCommentary(ball);
+      if (!text) return;
+
+      await updateBallAiCommentary(matchId, ball.seq, text);
+      matchStore.attachAiCommentary(matchId, ball.seq, text);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[commentary] Warning: Failed to save/broadcast AI commentary for seq=${ball.seq} (${message}).`,
+      );
+    }
   }
 }
 

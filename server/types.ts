@@ -101,8 +101,10 @@ export interface BallEvent {
   wicketType: WicketType | null;
   /** Name of the dismissed batter when isWicket is true, otherwise null. */
   dismissedBatsman: string | null;
-  /** Short play-by-play commentary placeholder text. */
+  /** Short play-by-play template commentary text (shown immediately). */
   commentary: string;
+  /** Optional Gemini-generated one-line commentary (saved asynchronously after the ball). */
+  ai_commentary?: string | null;
   /** ISO-8601 timestamp when the ball was generated. */
   timestamp: string;
 }
@@ -239,5 +241,6 @@ export type WsServerMessage =
     }
   | { type: 'chat'; message: ChatMessage }
   | { type: 'chat:history'; messages: ChatMessage[] }
+  | { type: 'commentary'; seq: number; text: string }
   | { type: 'pong'; timestamp: string }
   | { type: 'error'; message: string };

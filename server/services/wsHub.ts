@@ -338,6 +338,12 @@ class WsHub {
         type: 'chat',
         message: event.message,
       };
+    } else if (event.type === 'commentary') {
+      payload = {
+        type: 'commentary',
+        seq: event.seq,
+        text: event.text,
+      };
     } else {
       payload = {
         type: 'prediction_result',
