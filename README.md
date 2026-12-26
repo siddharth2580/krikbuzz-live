@@ -381,4 +381,15 @@ When `TEST_DATABASE_URL` (or `DATABASE_URL`) is configured, database-backed test
 
 ## Author
 
-**Siddharth Productions**
+**Siddharth** · Siddharth Productions
+
+Built Krikbuzz Live as a full-stack real-time project: simulator, WebSocket hub with replay, Postgres, auth and roles, predictions, moderated chat and grounded AI.
+
+- Website: https://siddharthproduction.vercel.app/
+- GitHub: https://github.com/siddharth2580
+- Instagram: https://www.instagram.com/thesiddharth.in/
+- X: https://x.com/siddharth_in
+- Threads: https://www.threads.com/@thesiddharth.in
+- Reddit: https://www.reddit.com/user/siddharthsharma01/
+
+<p align="center">© 2026 Siddharth Productions. All rights reserved.</p>
